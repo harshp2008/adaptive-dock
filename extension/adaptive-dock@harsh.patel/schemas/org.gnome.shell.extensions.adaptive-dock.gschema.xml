@@ -76,6 +76,11 @@
       <summary>OSD Workspace Toggle icon style</summary>
       <description>Icon style for workspace baseline toggle notifications: 'display', 'grid', or 'multitasking'.</description>
     </key>
+    <key name="monitor-default-states" type="s">
+      <default>'{}'</default>
+      <summary>Per-screen default dock state</summary>
+      <description>JSON map from screen key (eDP-1, USC-UScreen, ...) to "show" or "hide", used when no app or workspace rule matches. Screens not listed use default-workspace-state.</description>
+    </key>
     <key name="default-workspace-state" type="s">
       <default>'show'</default>
       <summary>Default workspace dock behavior</summary>

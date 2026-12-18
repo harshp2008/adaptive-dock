@@ -1,0 +1,350 @@
+// Sandbox-only test driver for Adaptive Dock (experiment 07).
+// Runs inside a headless gnome-shell with two virtual monitors, drives real
+// Wayland test windows, and writes results to $XDG_STATE_HOME/adtest/results.json.
+// Never install this into a real session.
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+const STATE = GLib.build_filenamev([GLib.get_user_state_dir(), 'adtest']);
+const CFG = GLib.get_user_config_dir();
+const WIN_JS = GLib.getenv('ADTEST_WIN_JS');
+
+const sleep = ms => new Promise(r => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+    r();
+    return GLib.SOURCE_REMOVE;
+}));
+
+// GNOME disables and re-enables extensions that come after one being toggled
+// (T10 toggles Adaptive Dock), so the run must start only once per shell.
+let started = false;
+
+export default class AdTest extends Extension {
+    enable() {
+        if (started) return;
+        started = true;
+        GLib.mkdir_with_parents(STATE, 0o755);
+        this._results = [];
+        this._log = [];
+        this._run().catch(e => this._note(`FATAL ${e.message}\n${e.stack}`)).finally(() => this._write(true));
+    }
+
+    disable() {}
+
+    _note(s) {
+        this._log.push(s);
+        console.log(`ADTEST: ${s}`);
+    }
+
+    _write(done = false) {
+        const out = {done, results: this._results, log: this._log};
+        GLib.file_set_contents(GLib.build_filenamev([STATE, 'results.json']), JSON.stringify(out, null, 2));
+    }
+
+    _check(name, ok, detail = '') {
+        this._results.push({name, ok: !!ok, detail});
+        this._note(`${ok ? 'PASS' : 'FAIL'} ${name} ${detail}`);
+        this._write();
+    }
+
+    get ad() {
+        return Main.extensionManager.lookup('adaptive-dock@harsh.patel')?.stateObj;
+    }
+
+    async _dtd() {
+        if (this._dtdMod) return this._dtdMod;
+        const ext = Main.extensionManager.lookup('dash-to-dock@micxgx.gmail.com');
+        this._dtdMod = await import(ext.dir.get_child('extension.js').get_uri());
+        return this._dtdMod;
+    }
+
+    async docks() {
+        const m = await this._dtd();
+        return m.dockManager?._allDocks ?? [];
+    }
+
+    async dockShown(i) {
+        const d = (await this.docks()).find(x => x.monitorIndex === i);
+        return d ? d._intellihideIsEnabled : undefined;
+    }
+
+    async snapshot() {
+        const out = [];
+        for (let i = 0; i < Main.layoutManager.monitors.length; i++) out.push(await this.dockShown(i));
+        return out;
+    }
+
+    spawn(appId) {
+        const [, pid] = GLib.spawn_async(null, ['gjs', WIN_JS, appId, appId], null, GLib.SpawnFlags.SEARCH_PATH, null);
+        return pid;
+    }
+
+    findWin(appId) {
+        return global.display.list_all_windows().find(w => w.get_wm_class() === appId || w.get_gtk_application_id?.() === appId) ?? null;
+    }
+
+    async openOn(appId, monitor, ws = null) {
+        this.spawn(appId);
+        let w = null;
+        for (let t = 0; t < 60 && !w; t++) {
+            await sleep(100);
+            w = this.findWin(appId);
+        }
+        if (!w) throw new Error(`window ${appId} never appeared`);
+        await sleep(300);
+        if (ws !== null) w.change_workspace_by_index(ws, false);
+        w.move_to_monitor(monitor);
+        await sleep(300);
+        return w;
+    }
+
+    focus(w) {
+        w.activate(global.get_current_time());
+    }
+
+    writeAppRules(doc) {
+        GLib.file_set_contents(GLib.build_filenamev([CFG, 'dock-monitor-app-states.json']), JSON.stringify({version: 1, monitors: doc}, null, 2));
+        this.ad._loadMonitorAppStates();
+    }
+
+    wsRule(key, wsName, state) {
+        const dir = GLib.build_filenamev([CFG, 'dock-workspace-states', key]);
+        GLib.mkdir_with_parents(dir, 0o755);
+        const p = GLib.build_filenamev([dir, `${wsName}.state`]);
+        if (state === null) {
+            try {
+                Gio.File.new_for_path(p).delete(null);
+            } catch (_e) {}
+        } else {
+            GLib.file_set_contents(p, state);
+        }
+    }
+
+    legacyWsRule(wsName, state) {
+        const dir = GLib.build_filenamev([CFG, 'dock-workspace-states']);
+        GLib.mkdir_with_parents(dir, 0o755);
+        GLib.file_set_contents(GLib.build_filenamev([dir, `${wsName}.state`]), state);
+    }
+
+    async apply() {
+        this.ad._apply(true);
+        await sleep(400);
+    }
+
+    setOnlyPrimary(v) {
+        new Gio.Settings({schema_id: 'org.gnome.mutter'}).set_boolean('workspaces-only-on-primary', v);
+    }
+
+    async displayCall(method, params) {
+        const bus = Gio.bus_get_sync(Gio.BusType.SESSION, null);
+        return new Promise((resolve, reject) => {
+            bus.call('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig', 'org.gnome.Mutter.DisplayConfig',
+                method, params, null, Gio.DBusCallFlags.NONE, 5000, null, (c, res) => {
+                    try {
+                        resolve(c.call_finish(res));
+                    } catch (e) {
+                        reject(e);
+                    }
+                });
+        });
+    }
+
+    // Turn the second screen off (like UScreen dropping) or back on, with
+    // ApplyMonitorsConfig method 1 (temporary).
+    async setSecondScreen(on) {
+        const st = (await this.displayCall('GetCurrentState', null)).recursiveUnpack();
+        const [serial, monitors] = st;
+        const pick = m => {
+            const [spec, modes] = m;
+            const cur = modes.find(md => md[6]?.['is-current']) ?? modes.find(md => md[6]?.['is-preferred']) ?? modes[0];
+            return {connector: spec[0], mode: cur[0], width: cur[1]};
+        };
+        const a = pick(monitors[0]);
+        const lms = [[0, 0, 1.0, 0, true, [[a.connector, a.mode, {}]]]];
+        if (on && monitors[1]) {
+            const b = pick(monitors[1]);
+            lms.push([a.width, 0, 1.0, 0, false, [[b.connector, b.mode, {}]]]);
+        }
+        const v = new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})', [serial, 1, lms, {}]);
+        await this.displayCall('ApplyMonitorsConfig', v);
+        await sleep(1500);
+    }
+
+    async _run() {
+        await sleep(5000);
+        const ad = this.ad;
+        if (!ad) throw new Error('Adaptive Dock not running');
+        const nMon = Main.layoutManager.monitors.length;
+        this._note(`monitors=${nMon} primary=${Main.layoutManager.primaryIndex}`);
+        this._check('T0 two screens and two docks', nMon === 2 && (await this.docks()).length === 2, `docks=${(await this.docks()).length}`);
+        this._check('T0 bridge connected', ad._dockBridge?.available === true);
+        this._check('T0 monitor names resolved', ad._monitorsResolved === true, JSON.stringify([...ad._hwConnectorToKey]));
+        const k0 = ad._monitorKeyForIndex(0);
+        const k1 = ad._monitorKeyForIndex(1);
+        this._note(`keys ${k0} / ${k1}`);
+        this._check('T0 no stray primary folder', !GLib.file_test(GLib.build_filenamev([CFG, 'dock-workspace-states', 'primary']), GLib.FileTest.EXISTS));
+
+        const src = Gio.SettingsSchemaSource.new_from_directory(
+            Main.extensionManager.lookup('dash-to-dock@micxgx.gmail.com').dir.get_child('schemas').get_path(),
+            Gio.SettingsSchemaSource.get_default(), false);
+        const dtdSettings = new Gio.Settings({settings_schema: src.lookup('org.gnome.shell.extensions.dash-to-dock', true)});
+        const globalBefore = dtdSettings.get_boolean('intellihide');
+
+        // ---- Mode: both screens switch ----
+        this.setOnlyPrimary(false);
+        await sleep(500);
+
+        const movie = await this.openOn('test.Movie', 0, 0);
+        const chrome = await this.openOn('test.Chrome', 1, 0);
+        this.writeAppRules({[k0]: {'test.Movie': 'hide', 'test.Chrome': 'show'}, [k1]: {'test.Movie': 'hide', 'test.Chrome': 'show'}});
+
+        this.focus(movie);
+        await sleep(600);
+        let s = await this.snapshot();
+        this._check('T1 movie on laptop hides only the laptop dock', s[0] === false && s[1] === true, JSON.stringify(s));
+        this.focus(chrome);
+        await sleep(600);
+        s = await this.snapshot();
+        this._check('T1 focusing Chrome on tablet keeps laptop hidden', s[0] === false && s[1] === true, JSON.stringify(s));
+        this._check('T1 global intellihide key untouched', dtdSettings.get_boolean('intellihide') === globalBefore);
+
+        // Shortcut toggle on the tablet only flips the tablet
+        ad._toggleApp();
+        await sleep(400);
+        s = await this.snapshot();
+        this._check('T2 app shortcut on tablet flips tablet only', s[0] === false && s[1] === false, JSON.stringify(s));
+        ad._toggleApp();
+        await sleep(400);
+        s = await this.snapshot();
+        this._check('T2 second press restores tablet', s[0] === false && s[1] === true, JSON.stringify(s));
+
+        // Window moves between screens
+        chrome.move_to_monitor(0);
+        await sleep(800);
+        this.focus(movie);
+        await sleep(600);
+        s = await this.snapshot();
+        this._note(`after moving Chrome to laptop: ${JSON.stringify(s)}`);
+        this._check('T3 tablet with no windows falls back to its default (show)', s[1] === true, JSON.stringify(s));
+        chrome.move_to_monitor(1);
+        movie.move_to_monitor(1);
+        await sleep(900);
+        s = await this.snapshot();
+        this._check('T3 moving Movie to tablet re-checks tablet without focus change', s[1] === false, JSON.stringify(s));
+        movie.move_to_monitor(0);
+        await sleep(900);
+
+        // Tablet must not copy the laptop's workspace rule
+        this.writeAppRules({});
+        const other = await this.openOn('test.Other', 1, 0);
+        const other0 = await this.openOn('test.Other0', 0, 0);
+        this.legacyWsRule('Workspace 1', 'hide');
+        this.wsRule(k0, 'Workspace 1', 'hide');
+        this.focus(other0);
+        await this.apply();
+        s = await this.snapshot();
+        this._check('T4 laptop workspace rule hides laptop only', s[0] === false && s[1] === true, JSON.stringify(s));
+
+        // Per-screen default
+        ad._kb.set_string('monitor-default-states', JSON.stringify({[k1]: 'hide'}));
+        await sleep(500);
+        s = await this.snapshot();
+        this._check('T5 per-screen default hide applies to tablet', s[1] === false, JSON.stringify(s));
+        ad._kb.set_string('monitor-default-states', '{}');
+        await sleep(500);
+        s = await this.snapshot();
+        this._check('T5 tablet back to show (your pick)', s[1] === true, JSON.stringify(s));
+
+        // Per-workspace rules on the tablet, both-switch mode
+        this.wsRule(k0, 'Workspace 1', null);
+        this.wsRule(k1, 'Workspace 2', 'hide');
+        const w2a = await this.openOn('test.Ws2Laptop', 0, 1);
+        const w2b = await this.openOn('test.Ws2Tablet', 1, 1);
+        global.workspace_manager.get_workspace_by_index(1).activate(global.get_current_time());
+        await sleep(400);
+        this.focus(w2a);
+        await sleep(700);
+        s = await this.snapshot();
+        this._check('T6 workspace 2: tablet follows its own workspace rule (hide)', s[1] === false, JSON.stringify(s));
+        this._check('T6 workspace 2: tablet shows its workspace 2 window', w2b.get_workspace()?.index() === 1 && !w2b.is_on_all_workspaces());
+        global.workspace_manager.get_workspace_by_index(0).activate(global.get_current_time());
+        await sleep(400);
+        this.focus(other0);
+        await sleep(700);
+        s = await this.snapshot();
+        this._check('T6 back to workspace 1: tablet shows again', s[1] === true, JSON.stringify(s));
+
+        // ---- Mode: only the laptop switches ----
+        // T2 left a session override for Chrome on the tablet; clear session
+        // memory so T7 checks the workspace rule, not that override.
+        ad._perMonitorSessionAppStates?.clear();
+        ad._perMonitorSessionWindowStates?.clear();
+        ad._perMonitorSessionWorkspaceStates?.clear();
+        this.setOnlyPrimary(true);
+        await sleep(800);
+        this._note(`T7 tablet top window: ${ad._topWindowOnMonitor(1)?.get_wm_class() ?? 'none'}`);
+        this._check('T7 laptop-only mode: tablet windows on every workspace', other.is_on_all_workspaces() === true);
+        this.wsRule(k1, 'All workspaces', 'hide');
+        await this.apply();
+        s = await this.snapshot();
+        this._check('T7 laptop-only mode: tablet uses its All workspaces rule', s[1] === false, JSON.stringify(s));
+        global.workspace_manager.get_workspace_by_index(1).activate(global.get_current_time());
+        await sleep(400);
+        await this.apply();
+        s = await this.snapshot();
+        this._check('T7 switching laptop workspace does not change tablet rule', s[1] === false, JSON.stringify(s));
+        global.workspace_manager.get_workspace_by_index(0).activate(global.get_current_time());
+        this.wsRule(k1, 'All workspaces', null);
+        await sleep(400);
+
+        // ---- Disconnect / reconnect (UScreen drop), both modes ----
+        for (const onlyPrimary of [false, true]) {
+            this.setOnlyPrimary(onlyPrimary);
+            await sleep(600);
+            this.writeAppRules({[k0]: {'test.Movie': 'hide'}, [k1]: {'test.Chrome': 'show', 'test.Other': 'show'}});
+            const tabletWins = global.display.list_all_windows().filter(w => w.get_monitor() === 1 && !w.skip_taskbar);
+            const before = tabletWins.map(w => `${w.get_wm_class()}@ws${w.is_on_all_workspaces() ? '*' : w.get_workspace()?.index()}`);
+            await this.setSecondScreen(false);
+            const n1 = Main.layoutManager.monitors.length;
+            const after = tabletWins.map(w => `${w.get_wm_class()}@m${w.get_monitor()}:ws${w.is_on_all_workspaces() ? '*' : w.get_workspace()?.index()}`);
+            this._note(`mode onlyPrimary=${onlyPrimary} drop: before ${before.join(',')} after ${after.join(',')}`);
+            this._check(`T8 (${onlyPrimary ? 'laptop-only' : 'both switch'}) drop leaves one screen and one dock`, n1 === 1 && (await this.docks()).length === 1, `monitors=${n1}`);
+            this.focus(movie);
+            await sleep(500);
+            s = await this.snapshot();
+            this._check(`T8 (${onlyPrimary ? 'laptop-only' : 'both switch'}) laptop rule still works after drop`, s[0] === false, JSON.stringify(s));
+            await this.setSecondScreen(true);
+            await sleep(1000);
+            const keyAgain = ad._monitorKeyForIndex(1);
+            for (const w of tabletWins) w.move_to_monitor(1);
+            await sleep(900);
+            this.focus(movie);
+            await sleep(700);
+            s = await this.snapshot();
+            this._check(`T8 (${onlyPrimary ? 'laptop-only' : 'both switch'}) reconnect keeps tablet name and rules`, keyAgain === k1 && s[0] === false && s[1] === true && (await this.docks()).length === 2, `key=${keyAgain} ${JSON.stringify(s)}`);
+        }
+
+        // Rapid drop/reconnect storm (UScreen did ~18 cycles in 30 min)
+        for (let i = 0; i < 5; i++) {
+            await this.setSecondScreen(false);
+            await this.setSecondScreen(true);
+        }
+        await sleep(1500);
+        this._check('T9 five quick drop/reconnect cycles: still two docks and bridge OK', (await this.docks()).length === 2 && ad._dockBridge.available);
+
+        // Disable gives docks back to Dash to Dock
+        const ext = Main.extensionManager.lookup('adaptive-dock@harsh.patel');
+        await Main.extensionManager.disableExtension(ext.uuid);
+        await sleep(800);
+        const docks = await this.docks();
+        const own = docks.some(d => Object.prototype.hasOwnProperty.call(d, '_updateVisibilityMode'));
+        const g = dtdSettings.get_boolean('intellihide');
+        this._check('T10 disabling Adaptive Dock removes its hooks', !own);
+        this._check('T10 docks follow the global setting again', docks.every(d => d._intellihideIsEnabled === g), `global=${g} docks=${JSON.stringify(docks.map(d => d._intellihideIsEnabled))}`);
+        await Main.extensionManager.enableExtension(ext.uuid);
+        await sleep(1500);
+        this._check('T10 re-enable reconnects the bridge', this.ad?._dockBridge?.available === true);
+        this._note('END');
+    }
+}

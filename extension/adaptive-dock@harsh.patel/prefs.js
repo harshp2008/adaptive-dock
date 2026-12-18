@@ -4,6 +4,7 @@ import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+import {stableMonitorKey} from './monitorkey.js';
 
 const CFG = GLib.get_user_config_dir();
 const APP_STATES = GLib.build_filenamev([CFG, 'dock-app-states.json']);
@@ -45,14 +46,17 @@ function getConnectedMonitors() {
 
         for (const lm of logicalMonitors) {
             const [_x, _y, _scale, _transform, isPrimary, specs] = lm;
-            const connector = specs?.[0]?.[0];
-            if (connector) {
-                const displayName = names.get(connector) || connector;
+            const hwConnector = specs?.[0]?.[0];
+            if (hwConnector) {
+                // Rules are stored under the same stable key the extension uses
+                // (exp 07, B7), e.g. USC-UScreen rather than DVI-I-1.
+                const connector = stableMonitorKey(specs[0], logicalMonitors);
+                const displayName = names.get(hwConnector) || hwConnector;
                 results.push({
                     connector,
                     displayName,
                     isPrimary: Boolean(isPrimary),
-                    label: isPrimary ? `${displayName} (${connector}) — Primary` : `${displayName} (${connector})`,
+                    label: isPrimary ? `${displayName} (${hwConnector}) — Primary` : `${displayName} (${hwConnector})`,
                 });
             }
         }

@@ -5,6 +5,8 @@ import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {DockBridge} from './perscreen.js';
+import {stableMonitorKey} from './monitorkey.js';
 
 // Legacy / global persistence paths
 const APP_STATES = GLib.build_filenamev([GLib.get_user_config_dir(), 'dock-app-states.json']);
@@ -49,6 +51,20 @@ export default class AdaptiveDock extends Extension {
         this._indexToConnector = new Map();
         this._activeConnectors = new Set();
         this._primaryConnector = null;
+        // Storage keys: built-in panels keep their connector (eDP-1), other screens use
+        // vendor-product (e.g. USC-UScreen) because virtual/EVDI connector names change.
+        this._hwConnectorToKey = new Map();
+        this._monitorsResolved = false;
+        this._monitorRetryId = null;
+        this._monitorRetryCount = 0;
+        this._applyIdleId = null;
+        this._dockRebuildId = null;
+        this._dockBridge = new DockBridge();
+        try {
+            this._mutterSettings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+        } catch (_e) {
+            this._mutterSettings = null;
+        }
 
         // 4. Multi-monitor enumeration and tracking
         this._kb = this.getSettings('org.gnome.shell.extensions.adaptive-dock');
@@ -83,6 +99,8 @@ export default class AdaptiveDock extends Extension {
         this._edgeRevealId = this._kb.connect('changed::edge-hover-reveal', () => this._apply(true));
         this._defaultWsStateId = this._kb.connect('changed::default-workspace-state', () => this._apply(true));
         this._isolationSettingId = this._kb.connect('changed::per-monitor-isolation', () => {
+            // Legacy (non-isolated) mode drives every dock through the global key again.
+            if (!this._isIsolationEnabled()) this._dockBridge?.clearAll();
             this._checkAndMigrate();
             this._apply(true);
         });
@@ -123,6 +141,25 @@ export default class AdaptiveDock extends Extension {
         this._winTrackId = this._tracker.connect('tracked-windows-changed', () => this._syncWorkspaces());
         this._wmNamesId = this._wm.connect('changed::workspace-names', () => this._syncWorkspaces());
         this._spaceBarSettingId = this._kb.connect('changed::integrate-space-bar', () => this._updateSpaceBarIntegration());
+        this._monDefaultsId = this._kb.connect('changed::monitor-default-states', () => this._apply(true));
+
+        // Per-screen re-checks: a window moving to another screen, or the stacking
+        // order changing on a screen that does not hold focus.
+        this._winEnteredMonId = global.display.connect('window-entered-monitor', () => this._scheduleApply());
+        this._winLeftMonId = global.display.connect('window-left-monitor', () => this._scheduleApply());
+        this._restackedId = global.display.connect('restacked', () => this._scheduleApply());
+        if (this._mutterSettings) {
+            this._wsOnlyPrimaryId = this._mutterSettings.connect('changed::workspaces-only-on-primary', () => this._apply(true));
+        }
+        if (Main.extensionManager) {
+            this._extStateId = Main.extensionManager.connect('extension-state-changed', (_m, ext) => {
+                if (ext?.uuid === 'dash-to-dock@micxgx.gmail.com' || ext?.uuid === 'ubuntu-dock@ubuntu.com') {
+                    this._dockBridge?.load(() => this._apply(true));
+                    this._scheduleDockRebuildApply();
+                }
+            });
+        }
+        this._dockBridge.load(() => this._apply(true));
 
         // Perform first-run migration to initialize primary monitor rules if needed
         this._checkAndMigrate();
@@ -147,6 +184,36 @@ export default class AdaptiveDock extends Extension {
             this._monitorsChangedId = null;
         }
 
+        // Per-screen additions (experiment 07)
+        for (const id of [this._winEnteredMonId, this._winLeftMonId, this._restackedId]) {
+            if (id) {
+                try {
+                    global.display.disconnect(id);
+                } catch (_e) {}
+            }
+        }
+        this._winEnteredMonId = this._winLeftMonId = this._restackedId = null;
+        if (this._wsOnlyPrimaryId && this._mutterSettings) this._mutterSettings.disconnect(this._wsOnlyPrimaryId);
+        this._wsOnlyPrimaryId = null;
+        this._mutterSettings = null;
+        if (this._extStateId && Main.extensionManager) {
+            try {
+                Main.extensionManager.disconnect(this._extStateId);
+            } catch (_e) {}
+        }
+        this._extStateId = null;
+        for (const key of ['_monitorRetryId', '_applyIdleId', '_dockRebuildId']) {
+            if (this[key]) {
+                GLib.source_remove(this[key]);
+                this[key] = null;
+            }
+        }
+        this._dockBridge?.destroy();
+        this._dockBridge = null;
+        this._hwConnectorToKey?.clear();
+        this._hwConnectorToKey = null;
+        this._monitorsResolved = false;
+
         if (this._kb) {
             Main.wm.removeKeybinding('toggle-dock');
             Main.wm.removeKeybinding('toggle-workspace-dock');
@@ -155,6 +222,8 @@ export default class AdaptiveDock extends Extension {
             if (this._isolationSettingId) this._kb.disconnect(this._isolationSettingId);
             if (this._spaceBarSettingId) this._kb.disconnect(this._spaceBarSettingId);
             if (this._addWsId) this._kb.disconnect(this._addWsId);
+            if (this._monDefaultsId) this._kb.disconnect(this._monDefaultsId);
+            this._monDefaultsId = null;
             this._kb = null;
         }
         if (this._focusId) global.display.disconnect(this._focusId);
@@ -262,7 +331,18 @@ export default class AdaptiveDock extends Extension {
     // -------------------------------------------------------------
 
     _initMonitorTracking() {
-        this._updateMonitorsCache();
+        // Fill the cache from layoutManager right away, then ask Mutter asynchronously.
+        // The old synchronous call could time out at login (seen 18 Dec 15:27:53) and
+        // then rules were written under a fake "primary" folder.
+        this._fallbackMonitorsCache();
+        this._updateMonitorsCache((ok) => {
+            if (ok) {
+                this._checkAndMigrate();
+                this._apply(true);
+            } else {
+                this._scheduleMonitorRetry();
+            }
+        });
         if (Main.layoutManager) {
             this._monitorsChangedId = Main.layoutManager.connect('monitors-changed', () => {
                 this._onMonitorsChanged();
@@ -270,21 +350,54 @@ export default class AdaptiveDock extends Extension {
         }
     }
 
-    _onMonitorsChanged() {
-        this._updateMonitorsCache((_success) => {
-            if (this._isIsolationEnabled()) {
-                // Prune transient in-memory session maps for displays that have been unplugged
-                for (const conn of this._perMonitorSessionAppStates.keys()) {
-                    if (!this._activeConnectors.has(conn)) {
-                        this._perMonitorSessionAppStates.delete(conn);
-                        this._perMonitorSessionWindowStates.delete(conn);
-                        this._perMonitorSessionWorkspaceStates.delete(conn);
-                        this._perMonitorLastShowState.delete(conn);
-                        console.log(`Adaptive Dock: Pruned in-memory session cache for disconnected monitor: ${conn}`);
-                    }
+    _scheduleMonitorRetry() {
+        if (this._monitorRetryId || this._monitorRetryCount >= 10) return;
+        this._monitorRetryCount++;
+        this._monitorRetryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+            this._monitorRetryId = null;
+            this._updateMonitorsCache((ok) => {
+                if (ok) {
+                    console.log(`Adaptive Dock: monitor names resolved after ${this._monitorRetryCount} retr${this._monitorRetryCount === 1 ? 'y' : 'ies'}`);
+                    this._monitorRetryCount = 0;
+                    this._checkAndMigrate();
+                    this._apply(true);
+                } else {
+                    this._scheduleMonitorRetry();
                 }
-            }
+            });
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // Dash to Dock rebuilds its docks on monitor changes, sometimes after our
+    // handler ran, so apply once more when that has settled.
+    _scheduleDockRebuildApply() {
+        if (this._dockRebuildId) GLib.source_remove(this._dockRebuildId);
+        this._dockRebuildId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 700, () => {
+            this._dockRebuildId = null;
             this._apply(true);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _scheduleApply() {
+        if (this._applyIdleId) return;
+        this._applyIdleId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+            this._applyIdleId = null;
+            this._apply(false);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _onMonitorsChanged() {
+        // Session overrides are no longer pruned on unplug: UScreen reconnects many
+        // times in a row and the overrides should survive a short drop (exp 07, D4).
+        this._updateMonitorsCache((ok) => {
+            if (!ok) this._scheduleMonitorRetry();
+            const n = Main.layoutManager?.monitors?.length || 1;
+            this._dockBridge?.prune(n);
+            this._apply(true);
+            this._scheduleDockRebuildApply();
         });
     }
 
@@ -295,6 +408,11 @@ export default class AdaptiveDock extends Extension {
 
         const nMonitors = Main.layoutManager?.monitors?.length || 1;
         const primaryIdx = Main.layoutManager?.primaryIndex ?? 0;
+        // Keep names we already resolved for indices that still exist.
+        if (this._monitorsResolved && this._indexToConnector.size === nMonitors) return;
+        this._connectorToIndex.clear();
+        this._indexToConnector.clear();
+        this._activeConnectors.clear();
         for (let i = 0; i < nMonitors; i++) {
             const fallbackConn = (i === primaryIdx) ? (this._primaryConnector || 'primary') : `monitor-${i}`;
             this._connectorToIndex.set(fallbackConn, i);
@@ -310,6 +428,7 @@ export default class AdaptiveDock extends Extension {
         const connToIdx = new Map();
         const idxToConn = new Map();
         const active = new Set();
+        const keyMap = new Map();
         let primaryConn = null;
 
         const monitorManager = global.backend?.get_monitor_manager?.() ?? (Meta.MonitorManager ? Meta.MonitorManager.get() : null);
@@ -317,13 +436,15 @@ export default class AdaptiveDock extends Extension {
         for (let i = 0; i < logicalMonitors.length; i++) {
             const lm = logicalMonitors[i];
             const [x, y, _scale, _transform, isPrimary, specs] = lm;
-            const connector = specs?.[0]?.[0];
+            const hwConnector = specs?.[0]?.[0];
+            const connector = hwConnector ? this._stableMonitorKey(specs[0], logicalMonitors) : null;
             if (connector) {
+                keyMap.set(hwConnector, connector);
                 active.add(connector);
                 let idx = -1;
                 if (monitorManager?.get_monitor_for_connector) {
                     try {
-                        idx = monitorManager.get_monitor_for_connector(connector);
+                        idx = monitorManager.get_monitor_for_connector(hwConnector);
                     } catch (_e) {}
                 }
                 if (idx < 0) {
@@ -354,7 +475,59 @@ export default class AdaptiveDock extends Extension {
         this._indexToConnector = idxToConn;
         this._activeConnectors = active;
         this._primaryConnector = primaryConn;
-        console.log(`Adaptive Dock: _updateMonitorsCache resolved primary=${primaryConn}, connectors: ${[...connToIdx.keys()].join(', ')}`);
+        this._hwConnectorToKey = keyMap;
+        this._monitorsResolved = true;
+        this._migrateConnectorKeys(keyMap);
+        console.log(`Adaptive Dock: _updateMonitorsCache resolved primary=${primaryConn}, screens: ${[...keyMap].map(([c, k]) => (c === k ? c : `${c}=${k}`)).join(', ')}`);
+    }
+
+    // Storage key for a screen; see monitorkey.js (shared with prefs.js).
+    _stableMonitorKey(spec, logicalMonitors) {
+        return stableMonitorKey(spec, logicalMonitors);
+    }
+
+    // One-way copy of rules saved under an old connector name to the stable key,
+    // only when the stable key has nothing yet. Old entries are kept, so going back
+    // to the previous version still finds them.
+    _migrateConnectorKeys(keyMap) {
+        try {
+            let changed = false;
+            this._loadMonitorAppStates();
+            const doc = this._monitorAppStates;
+            for (const [hw, key] of keyMap) {
+                if (hw === key) continue;
+                const old = doc.monitors?.[hw];
+                if (old && Object.keys(old).length > 0 && !doc.monitors[key]) {
+                    doc.monitors[key] = {...old};
+                    changed = true;
+                    console.log(`Adaptive Dock: copied app rules ${hw} -> ${key}`);
+                }
+                const oldDir = GLib.build_filenamev([WS_DIR, hw]);
+                const newDir = GLib.build_filenamev([WS_DIR, key]);
+                if (GLib.file_test(oldDir, GLib.FileTest.IS_DIR) && !GLib.file_test(newDir, GLib.FileTest.EXISTS)) {
+                    const files = [];
+                    const en = Gio.File.new_for_path(oldDir).enumerate_children('standard::name,standard::type', Gio.FileQueryInfoFlags.NONE, null);
+                    let info;
+                    while ((info = en.next_file(null)) !== null) {
+                        if (info.get_file_type() === Gio.FileType.REGULAR && info.get_name().endsWith('.state')) files.push(info.get_name());
+                    }
+                    if (files.length > 0) {
+                        GLib.mkdir_with_parents(newDir, 0o755);
+                        for (const name of files) {
+                            const [ok, content] = GLib.file_get_contents(GLib.build_filenamev([oldDir, name]));
+                            if (ok) GLib.file_set_contents(GLib.build_filenamev([newDir, name]), content);
+                        }
+                        console.log(`Adaptive Dock: copied workspace rules ${hw} -> ${key}`);
+                    }
+                }
+            }
+            if (changed) {
+                GLib.mkdir_with_parents(GLib.get_user_config_dir(), 0o755);
+                GLib.file_set_contents(MONITOR_APP_STATES, JSON.stringify(doc, null, 2));
+            }
+        } catch (e) {
+            console.warn(`Adaptive Dock: connector key migration failed: ${e.message}`);
+        }
     }
 
     _updateMonitorsCache(callback = null) {
@@ -447,6 +620,9 @@ export default class AdaptiveDock extends Extension {
 
     _checkAndMigrate() {
         if (!this._isIsolationEnabled()) return;
+        // Wait for real monitor names; migrating under a guessed name created the
+        // stray "primary" folder on 18 Dec.
+        if (!this._monitorsResolved) return;
         try {
             const primaryConn = this._primaryConnector || 'primary';
             console.log(`Adaptive Dock: _checkAndMigrate starting, primaryConn=${primaryConn}`);
@@ -535,6 +711,10 @@ export default class AdaptiveDock extends Extension {
     }
 
     _writeMonitorAppState(connector, appId, state) {
+        if (!this._monitorsResolved) {
+            console.warn(`Adaptive Dock: monitor names not resolved yet, not saving app rule for ${connector}`);
+            return;
+        }
         try {
             this._loadMonitorAppStates();
             const cur = { ...this._monitorAppStates };
@@ -609,11 +789,98 @@ export default class AdaptiveDock extends Extension {
         if (GLib.file_test(perMonPath, GLib.FileTest.EXISTS)) {
             return this._readText(perMonPath);
         }
-        // Fall back to legacy global file if not yet customized for this monitor
+        // Fall back to the legacy global file only for the main screen. Other
+        // screens used to inherit it, which made the tablet copy the laptop's
+        // workspace rule (exp 07, bug B3). They use their own default instead.
+        if (connector !== this._primaryConnector) return null;
         return this._readText(GLib.build_filenamev([WS_DIR, `${safe}.state`]));
     }
 
+    // Default when no app or workspace rule matches, per screen. Set with
+    // gsettings key monitor-default-states, a JSON map like {"USC-UScreen":"hide"}.
+    // Screens not in the map use default-workspace-state.
+    _monitorDefaultShow(key) {
+        const fallback = this._kb ? (this._kb.get_string('default-workspace-state') !== 'hide') : true;
+        if (!this._kb) return fallback;
+        try {
+            const map = JSON.parse(this._kb.get_string('monitor-default-states') || '{}') || {};
+            const v = map[key];
+            if (v === 'hide') return false;
+            if (v === 'show') return true;
+        } catch (_e) {}
+        return fallback;
+    }
+
+    _workspacesOnlyOnPrimary() {
+        try {
+            if (typeof Meta.prefs_get_workspaces_only_on_primary === 'function')
+                return Meta.prefs_get_workspaces_only_on_primary();
+        } catch (_e) {}
+        try {
+            return this._mutterSettings?.get_boolean('workspaces-only-on-primary') ?? false;
+        } catch (_e) {
+            return false;
+        }
+    }
+
+    // When only the main screen switches workspaces, other screens have one set of
+    // rules for all workspaces (index -1, named "All workspaces"). When both switch,
+    // each screen has its own rule per workspace.
+    _wsIndexForMonitor(monitorIndex, wsIndex) {
+        const primary = Main.layoutManager?.primaryIndex ?? 0;
+        if (monitorIndex !== primary && this._workspacesOnlyOnPrimary()) return -1;
+        return wsIndex;
+    }
+
+    // Most recently used window on that screen in the active workspace
+    // (windows shown on every workspace included). This is what that screen's
+    // dock follows when focus is on another screen.
+    _topWindowOnMonitor(monitorIndex) {
+        let list = [];
+        try {
+            const ws = global.workspace_manager.get_active_workspace();
+            list = global.display.get_tab_list(Meta.TabList.NORMAL, ws) || [];
+        } catch (_e) {
+            list = [];
+        }
+        for (const w of list) {
+            if (!w || w.minimized || w.skip_taskbar) continue;
+            if (w.get_monitor() !== monitorIndex) continue;
+            const type = w.get_window_type?.();
+            if (type === Meta.WindowType.DESKTOP || type === Meta.WindowType.DOCK) continue;
+            if (this._getWindowIdentifiers(w).length === 0) continue;
+            return w;
+        }
+        return null;
+    }
+
+    // Sets one screen's dock. Uses the per-screen bridge when Dash to Dock allows
+    // it, otherwise the old global key (then only the focused screen counts).
+    _setMonitorDockVisibility(monitorIndex, show, isFocused) {
+        if (this._dockBridge?.available) {
+            // Same rule as the global path: hiding works through autohide, so the
+            // dock must not be fixed.
+            if (this._hasKey('dock-fixed') && this._settings.get_boolean('dock-fixed') !== false)
+                this._settings.set_boolean('dock-fixed', false);
+            if (this._dockBridge.set(monitorIndex, show)) return true;
+        }
+        if (isFocused) this._setDockVisibility(show);
+        return false;
+    }
+
+    _currentMonitorShow(key, monitorIndex) {
+        const last = this._perMonitorLastShowState?.get(key);
+        if (last !== undefined && last !== null) return last;
+        const s = this._dockBridge?.available ? this._dockBridge.state(monitorIndex) : undefined;
+        if (s !== undefined && s !== null) return s;
+        return this._settings.get_boolean('intellihide');
+    }
+
     _writeMonitorWorkspaceState(connector, wsIndex, state) {
+        if (!this._monitorsResolved) {
+            console.warn(`Adaptive Dock: monitor names not resolved yet, not saving workspace rule for ${connector}`);
+            return;
+        }
         try {
             const name = this._getWorkspaceName(wsIndex);
             const safe = (name || '').replace(/[\/\0]/g, '-').trim();
@@ -744,6 +1011,7 @@ export default class AdaptiveDock extends Extension {
     }
 
     _getWorkspaceName(wsIndex) {
+        if (wsIndex === -1) return 'All workspaces';
         if (!this._wm) return `Workspace ${wsIndex + 1}`;
         const names = this._wm.get_strv('workspace-names') || [];
         return names[wsIndex] || `Workspace ${wsIndex + 1}`;
@@ -996,10 +1264,14 @@ export default class AdaptiveDock extends Extension {
         // If currently focused window belongs to a bypassed app, do not record session override for it
         if (appRule === 'bypass') return;
 
-        const currentShow = this._settings.get_boolean('intellihide');
+        // Per screen: read and flip this screen's own state, not the global key (exp 07).
+        const currentShow = isIsolated
+            ? this._currentMonitorShow(connector, targetMonIndex)
+            : this._settings.get_boolean('intellihide');
         const nextShow = !currentShow;
         console.log(`Adaptive Dock: _toggleApp() invoked on [${connector}:${targetMonIndex}]! currentShow=${currentShow} -> nextShow=${nextShow}`);
-        this._setDockVisibility(nextShow);
+        if (isIsolated) this._setMonitorDockVisibility(targetMonIndex, nextShow, true);
+        else this._setDockVisibility(nextShow);
         this._lastNonBypassedShowState = nextShow;
         if (isIsolated) {
             this._perMonitorLastShowState.set(connector, nextShow);
@@ -1087,7 +1359,10 @@ export default class AdaptiveDock extends Extension {
         const connector = focused.connector;
         const targetMonIndex = focused.index;
 
-        const wsIndex = global.workspace_manager.get_active_workspace_index();
+        const activeWsIndex = global.workspace_manager.get_active_workspace_index();
+        // When only the main screen switches workspaces, a toggle on another screen
+        // applies to all workspaces of that screen (index -1).
+        const wsIndex = isIsolated ? this._wsIndexForMonitor(targetMonIndex, activeWsIndex) : activeWsIndex;
         const wsName = this._getWorkspaceName(wsIndex);
 
         let currentWsState = true;
@@ -1104,7 +1379,7 @@ export default class AdaptiveDock extends Extension {
                 const wsDiskState = this._readMonitorWorkspaceState(connector, wsIndex);
                 if (wsDiskState === 'false' || wsDiskState === 'hide') currentWsState = false;
                 else if (wsDiskState === 'true' || wsDiskState === 'show') currentWsState = true;
-                else currentWsState = defaultWsShow;
+                else currentWsState = this._monitorDefaultShow(connector);
             }
         } else {
             if (this._sessionWorkspaceStates.has(wsIndex)) {
@@ -1163,7 +1438,8 @@ export default class AdaptiveDock extends Extension {
         // If the active window relies on the workspace baseline (or no app window is focused),
         // update dock visibility immediately
         if (!hasExplicitPersistentRule && appRule !== 'bypass') {
-            this._setDockVisibility(nextShow);
+            if (isIsolated) this._setMonitorDockVisibility(targetMonIndex, nextShow, true);
+            else this._setDockVisibility(nextShow);
             this._lastNonBypassedShowState = nextShow;
             if (isIsolated) {
                 this._perMonitorLastShowState.set(connector, nextShow);
@@ -1291,82 +1567,89 @@ export default class AdaptiveDock extends Extension {
 
         // -------------------------------------------------------------
         // PER-MONITOR ISOLATED EXECUTION PATH (per-monitor-isolation: true)
+        // Every screen is decided on its own (exp 07). The focused screen follows
+        // the focused window; other screens follow their own top window.
         // -------------------------------------------------------------
+        const nMonitors = Math.max(1, Main.layoutManager?.monitors?.length || 1);
         const focused = this.getFocusedMonitor();
-        const connector = focused.connector;
-        const key = `${connector}:${wsIndex}:${winId ?? appId}`;
-        if (!force && key === this._lastKey) return;
-        this._lastKey = key;
-
-        // 1. Bypass check
-        const appRule = this._resolveMonitorAppState(connector, ids);
-        if (win && appRule === 'bypass') {
-            this._lastWasBypassed = true;
-            const lastShow = this._perMonitorLastShowState.get(connector) ?? this._lastNonBypassedShowState ?? this._settings.get_boolean('intellihide');
-            this._setDockVisibility(lastShow);
-            return;
+        const focusIdx = (win && typeof win.get_monitor === 'function') ? win.get_monitor() : -1;
+        const plan = [];
+        const keyParts = [`${wsIndex}`, `${this._workspacesOnlyOnPrimary() ? 'p' : 'a'}`];
+        for (let i = 0; i < nMonitors; i++) {
+            const key = this._monitorKeyForIndex(i);
+            const mwin = (win && focusIdx === i) ? win : this._topWindowOnMonitor(i);
+            keyParts.push(`${i}=${key}:${mwin ? mwin.get_id() : '-'}`);
+            plan.push({index: i, key, win: mwin});
         }
-        this._lastWasBypassed = false;
+        const fullKey = keyParts.join('|');
+        if (!force && fullKey === this._lastKey) return;
+        this._lastKey = fullKey;
 
-        // 2. Determine target dock visibility for this monitor domain
-        let show = true;
-        let sessionHandled = false;
-        const rememberSession = this._kb ? this._kb.get_boolean('remember-session-state') : true;
-        const perWindow = this._isPerWindow(appId);
-
-        const sessWinMap = this._perMonitorSessionWindowStates.get(connector);
-        const sessAppMap = this._perMonitorSessionAppStates.get(connector);
-
-        if (rememberSession && win && appId) {
-            if (perWindow && sessWinMap?.has(winId)) {
-                show = sessWinMap.get(winId) === 'show';
-                sessionHandled = true;
-            } else if (!perWindow && sessAppMap) {
-                for (const id of ids) {
-                    if (sessAppMap.has(id)) {
-                        show = sessAppMap.get(id) === 'show';
-                        sessionHandled = true;
-                        break;
-                    }
-                }
+        let anyBypass = false;
+        for (const p of plan) {
+            const isFocused = p.index === focused.index;
+            const res = this._decideMonitor(p.index, p.key, p.win, wsIndex);
+            if (res.bypass) {
+                if (isFocused) anyBypass = true;
+                if (res.show === null) continue;
             }
+            this._setMonitorDockVisibility(p.index, res.show, isFocused);
+            if (!res.bypass) this._perMonitorLastShowState.set(p.key, res.show);
+            if (isFocused && !res.bypass) this._lastNonBypassedShowState = res.show;
         }
-
-        if (!sessionHandled) {
-            if (appRule === 'hide') {
-                show = false;
-            } else if (appRule === 'show') {
-                show = true;
-            } else {
-                const sessWsMap = this._perMonitorSessionWorkspaceStates.get(connector);
-                if (sessWsMap?.has(wsIndex)) {
-                    show = sessWsMap.get(wsIndex) === 'show';
-                } else {
-                    const wsState = this._readMonitorWorkspaceState(connector, wsIndex);
-                    const defaultWsShow = this._kb ? (this._kb.get_string('default-workspace-state') !== 'hide') : true;
-
-                    if (wsState === 'false' || wsState === 'hide') {
-                        show = false;
-                    } else if (wsState === 'true' || wsState === 'show') {
-                        show = true;
-                    } else {
-                        const currentWs = global.workspace_manager.get_active_workspace();
-                        const wsWindows = currentWs ? currentWs.list_windows().filter(w => !w.is_on_all_workspaces() && !w.skip_taskbar) : [];
-                        const lastShow = this._perMonitorLastShowState.get(connector);
-                        if (!win && wsWindows.length > 0 && lastShow !== undefined && lastShow !== null) {
-                            show = lastShow;
-                        } else {
-                            show = defaultWsShow;
-                        }
-                    }
-                }
-            }
-        }
-
-        this._setDockVisibility(show);
-        this._perMonitorLastShowState.set(connector, show);
-        this._lastNonBypassedShowState = show;
+        this._lastWasBypassed = anyBypass;
         this._updateSpaceBarMenuItemLabel();
+    }
+
+    _monitorKeyForIndex(index) {
+        const key = this._indexToConnector?.get(index);
+        if (key) return key;
+        const primary = Main.layoutManager?.primaryIndex ?? 0;
+        if (index === primary && this._primaryConnector) return this._primaryConnector;
+        return `monitor-${index}`;
+    }
+
+    // Decide one screen. Order: bypass app -> session override for the window or
+    // app -> saved app rule -> session workspace toggle -> saved workspace rule ->
+    // this screen's default. Returns {show, bypass}; show is null when a bypassed
+    // app should leave the dock as it is.
+    _decideMonitor(monitorIndex, key, mwin, wsIndex) {
+        const ids = mwin ? this._getWindowIdentifiers(mwin) : [];
+        const appId = ids[0] || null;
+        const winId = mwin ? mwin.get_id() : null;
+        const appRule = this._resolveMonitorAppState(key, ids);
+
+        if (mwin && appRule === 'bypass') {
+            const last = this._perMonitorLastShowState.get(key);
+            return {show: (last === undefined) ? null : last, bypass: true};
+        }
+
+        const rememberSession = this._kb ? this._kb.get_boolean('remember-session-state') : true;
+        if (rememberSession && mwin && appId) {
+            const perWindow = this._isPerWindow(appId);
+            const sessWinMap = this._perMonitorSessionWindowStates.get(key);
+            const sessAppMap = this._perMonitorSessionAppStates.get(key);
+            if (perWindow && sessWinMap?.has(winId))
+                return {show: sessWinMap.get(winId) === 'show', bypass: false};
+            if (!perWindow && sessAppMap) {
+                for (const id of ids) {
+                    if (sessAppMap.has(id)) return {show: sessAppMap.get(id) === 'show', bypass: false};
+                }
+            }
+        }
+
+        if (appRule === 'hide') return {show: false, bypass: false};
+        if (appRule === 'show') return {show: true, bypass: false};
+
+        const ws = this._wsIndexForMonitor(monitorIndex, wsIndex);
+        const sessWsMap = this._perMonitorSessionWorkspaceStates.get(key);
+        if (sessWsMap?.has(ws)) return {show: sessWsMap.get(ws) === 'show', bypass: false};
+
+        const wsState = this._readMonitorWorkspaceState(key, ws);
+        if (wsState === 'false' || wsState === 'hide') return {show: false, bypass: false};
+        if (wsState === 'true' || wsState === 'show') return {show: true, bypass: false};
+
+        return {show: this._monitorDefaultShow(key), bypass: false};
     }
 
     _findSpaceBarMenu() {
@@ -1414,7 +1697,11 @@ export default class AdaptiveDock extends Extension {
 
     _updateSpaceBarMenuItemLabel() {
         if (!this._spaceBarMenuItem) return;
-        const currentShow = this._settings?.get_boolean('intellihide') ?? true;
+        let currentShow = this._settings?.get_boolean('intellihide') ?? true;
+        if (this._isIsolationEnabled() && this._settings) {
+            const f = this.getFocusedMonitor();
+            currentShow = this._currentMonitorShow(f.connector, f.index);
+        }
         this._spaceBarMenuItem.label.text = `Dock: ${currentShow ? 'Shown' : 'Hidden'} (Click to toggle)`;
     }
 

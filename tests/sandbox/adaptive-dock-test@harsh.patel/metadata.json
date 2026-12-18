@@ -1,0 +1,6 @@
+{
+  "uuid": "adaptive-dock-test@harsh.patel",
+  "name": "Adaptive Dock sandbox test driver",
+  "description": "Sandbox only. Drives test windows and checks per-screen dock state. Never install in a real session.",
+  "shell-version": ["46"]
+}
