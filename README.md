@@ -93,6 +93,11 @@ make zip
 
 ---
 
+## 🔎 Known problems
+
+An outside review of the preferences window (24 Dec 2026) is in
+[docs/ux-audit-2026-12-24.md](docs/ux-audit-2026-12-24.md). Nothing in it is fixed yet.
+
 ## 📄 License
 
 This project is licensed under the [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html).
