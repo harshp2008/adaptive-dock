@@ -9,7 +9,7 @@ Last updated 25 Dec 2026.
 | `main` | Released as `v1.0.2`. One dock setting for all screens. |
 | `fix/per-screen-dock` | Per-screen dock (experiments 06 and 07), on top of unfinished dock geometry work. Not merged. |
 | `docs/ux-audit-2026-12-24` | Review of the preferences window. Draft PR #3. |
-| `cleanup/2026-12` | Dead code, comments and docs ([experiment 08](05-experiments/experiment-08-codebase-cleanup.md)). Not merged. |
+| `cleanup/2026-12` | Dead code, comments and docs ([experiment 08](05-experiments/experiment-08-codebase-cleanup.md)). Draft PR #4, not merged. |
 
 ## Done
 

@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-25, started 10:38 IST, ended 10:45 IST
 - **Run**: work queue item `cleanup-adaptive-dock`, attempt 1, Claude Sonnet 5.6, unattended
-- **Branch**: `cleanup/2026-12`, stacked on `docs/ux-audit-2026-12-24` (PR #3)
+- **Branch**: `cleanup/2026-12` (draft PR #4), stacked on `docs/ux-audit-2026-12-24` (PR #3)
 - **Base**: `7fde0f8` (`main` `0cca966` plus PR #3's two docs commits)
 - **Head**: the commit that carries this record; the changes under test end at `48ddc27`
 - **Rule for the run**: no behaviour changes
