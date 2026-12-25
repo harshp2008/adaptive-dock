@@ -27,6 +27,8 @@ Install or update Adaptive Dock directly in your terminal without needing to clo
 curl -sSL https://raw.githubusercontent.com/harshp2008/Adaptive-Dock/main/install.sh | bash
 ```
 
+This installs the latest GitHub release, currently **v1.0.2**, which has the same extension code as `main`. It does not include the per-screen dock work (see [Limits](#-limits-and-known-problems)).
+
 After installing:
 1. **Wayland**: Log out and log back in (or on **X11**, press `Alt + F2`, type `r`, and hit `Enter`).
 2. **Enable the extension**:
@@ -67,7 +69,7 @@ After installing:
 
 ## 📋 Requirements
 
-- **GNOME Shell**: 46, 47, 48, 49, or 50
+- **GNOME Shell**: 46, 47, 48, 49, or 50 declared; tested on 46 (Wayland) only
 - **Supported Dock Extension**: [Dash to Dock](https://github.com/micheleg/dash-to-dock) or Ubuntu Dock
 - **Display Server**: Wayland or X11
 
@@ -89,14 +91,32 @@ To build a distributable `.zip` archive:
 ```bash
 make zip
 ```
+
+To remove the extension again (your rule files are kept):
+```bash
+./uninstall.sh
+```
 </details>
 
 ---
 
-## 🔎 Known problems
+## 🔎 Limits and known problems
 
-An outside review of the preferences window (24 Dec 2026) is in
-[docs/ux-audit-2026-12-24.md](docs/ux-audit-2026-12-24.md). Nothing in it is fixed yet.
+- **One setting for all screens.** With more than one monitor, showing or hiding the dock changes it on every screen. Per-screen control exists on the branch [`fix/per-screen-dock`](https://github.com/harshp2008/adaptive-dock/tree/fix/per-screen-dock), which is not merged or released.
+- **Your dock settings are changed.** Adaptive Dock turns Dash to Dock's autohide on and its fixed mode off, and sets push-to-show from its own hover switch. Disabling or uninstalling it does not put them back.
+- **No automated tests** on `main` yet.
+- An outside review of the preferences window on `fix/per-screen-dock` (24 Dec 2026) is in [docs/ux-audit-2026-12-24.md](docs/ux-audit-2026-12-24.md). Nothing in it is fixed yet.
+- Open bugs and next work are listed in [docs/STATUS.md](docs/STATUS.md).
+
+---
+
+## 📚 Documentation
+
+- [Architecture](docs/ARCHITECTURE.md): files, how a dock state is decided, checks and releases
+- [Status](docs/STATUS.md): done, to do, open bugs
+- [Experiment records](docs/05-experiments/README.md)
+
+---
 
 ## 📄 License
 
