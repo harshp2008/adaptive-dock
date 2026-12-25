@@ -176,8 +176,8 @@ Revert newest first, or any one alone:
 | `4a35408` | Removed GTK3 manager | `git revert 4a35408` |
 | `9e11724` | Removed prototype extension | `git revert 9e11724` |
 
-The README and status page link to each other's commits' files, so revert `48ddc27` before
-`1555bd3` or `5e13c0a`.
+The README links to pages added by `1555bd3` and `5e13c0a`, so revert `48ddc27` before either.
+The commits after `48ddc27` only add this record and the PR number.
 
 ## Done / to do / bugs
 
