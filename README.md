@@ -1,98 +1,106 @@
 # Adaptive Dock
 
-<p align="center">
-  <strong>Intelligent, context-aware dock visibility management for GNOME Shell</strong>
-</p>
+Adaptive Dock is a GNOME Shell extension (version 2) that automatically shows or hides your dock based on the focused application, active workspace, and session-only keyboard toggles. It controls an existing [Dash to Dock](https://github.com/micheleg/dash-to-dock) or Ubuntu Dock installation through its GSettings keys (`dock-fixed`, `autohide`, `require-pressure-to-show`, and `intellihide`). Status: usable extension; no automated test suite and no per-screen behaviour yet.
 
-<p align="center">
-  <img src="https://img.shields.io/badge/GNOME%20Shell-46%20%7C%2047%20%7C%2048%20%7C%2049%20%7C%2050-blue?style=flat-square&logo=gnome" alt="GNOME Shell 46-50" />
-  <img src="https://img.shields.io/badge/Supports-Dash%20to%20Dock%20%7C%20Ubuntu%20Dock-orange?style=flat-square" alt="Dash to Dock Supported" />
-  <img src="https://img.shields.io/badge/Display-Wayland%20%7C%20X11-green?style=flat-square" alt="Wayland & X11" />
-  <img src="https://img.shields.io/badge/UI-Libadwaita%20%2F%20GTK4-purple?style=flat-square" alt="Libadwaita / GTK4" />
-</p>
+## What you need
 
----
+- **GNOME Shell**: `46`, `47`, `48`, `49`, or `50` (declared in [metadata.json](extension/adaptive-dock@harsh.patel/metadata.json); see [What is tested and not](#what-is-tested-and-not)).
+- **Dock extension**: [Dash to Dock](https://github.com/micheleg/dash-to-dock) or Ubuntu Dock installed and enabled (enable only one; preferences warns if both are enabled).
+- **Display server**: Wayland or X11 for the extension. The optional `scripts/dock-toggle-shortcut.sh` and `scripts/workspace-dock-toggle.sh` helpers require X11 and `xprop`.
+- **Installer tools**: `glib-compile-schemas` (run by `install.sh`). For downloading a release (`install.sh --release` / `--latest` or piped from GitHub), `curl` or `wget` and `unzip` or `python3`.
+- **Packaging**: `make` and `zip` for `make zip`.
+- **Legacy only**: GTK3 / PyGObject for `legacy/dock-manager-gtk3/dock-gui.py`, or `yad` for `legacy/dock-gui-yad.sh`.
 
-**Adaptive Dock** automatically shows or hides your dock based on what you are doing. Keep your dock visible while multitasking or messaging, and automatically hide it when coding, reading, or browsing.
+## Install
 
-Designed as an intelligent companion for **[Dash to Dock](https://github.com/micheleg/dash-to-dock)** and **Ubuntu Dock**.
-
----
-
-## ⚡ Quick Install (One-Liner)
-
-Install or update Adaptive Dock directly in your terminal without needing to clone the repository:
+From GitHub without cloning (downloads the latest release):
 
 ```bash
 curl -sSL https://raw.githubusercontent.com/harshp2008/Adaptive-Dock/main/install.sh | bash
 ```
 
-After installing:
-1. **Wayland**: Log out and log back in (or on **X11**, press `Alt + F2`, type `r`, and hit `Enter`).
-2. **Enable the extension**:
-   ```bash
-   gnome-extensions enable adaptive-dock@harsh.patel
-   ```
-3. **Open preferences**:
-   ```bash
-   gnome-extensions prefs adaptive-dock@harsh.patel
-   ```
-
----
-
-## ✨ Main Features
-
-- 🎯 **Per-Application & Workspace Rules**: Set individual dock visibility (`Default`, `Show dock`, or `Hide dock`) for any installed app and workspace.
-- 🔄 **Bypass Mode**: Companion overlays, clipboard managers (like Win11Clip), and popup utilities preserve whatever dock state the previous app had without triggering unwanted changes.
-- ⌨️ **Dual-Scope Shortcuts**:
-  - `Shift + Super + D`: Toggles dock visibility for the focused app or window.
-  - `Shift + Super + W`: Toggles the dock visibility baseline for the active workspace.
-- 🔔 **Native Floating Indicators (OSD)**: On-screen display pills provide instant visual feedback on state changes, with a customizable bottom offset to prevent visual overlap with docks.
-- 🧠 **Session Memory & Granular Isolation**: Quick shortcut toggles apply in memory for your current session without overwriting permanent disk rules. Choose global per-window or per-app isolation with individual app exception overrides.
-- 🗂️ **Dynamic Workspace Management**: Rename workspaces system-wide and append new workspaces with pre-configured dock behaviors directly inside the settings UI.
-- 🖐️ **Screen Edge Reveal Control**: Prevent accidental dock popups by controlling edge-hover reveals, pressure thresholds, animation times, and display delays.
-
----
-
-## ⌨️ Keyboard Shortcuts
-
-| Shortcut | Description |
-|---|---|
-| `Shift + Super + D` | Toggle dock visibility for the active app / window |
-| `Shift + Super + W` | Toggle dock visibility baseline for the active workspace |
-
-*Shortcuts can be customized or rebound in **Preferences > General > Keyboard Shortcuts**.*
-
----
-
-## 📋 Requirements
-
-- **GNOME Shell**: 46, 47, 48, 49, or 50
-- **Supported Dock Extension**: [Dash to Dock](https://github.com/micheleg/dash-to-dock) or Ubuntu Dock
-- **Display Server**: Wayland or X11
-
----
-
-## 🛠️ Manual Source Installation
-
-<details>
-<summary><strong>Click to expand source instructions</strong></summary>
+From a local clone (installs from `extension/adaptive-dock@harsh.patel/`):
 
 ```bash
 git clone https://github.com/harshp2008/Adaptive-Dock.git
 cd Adaptive-Dock
-chmod +x install.sh
 ./install.sh
 ```
 
-To build a distributable `.zip` archive:
+What you should see: `Successfully installed Adaptive Dock to <your-home>/.local/share/gnome-shell/extensions/adaptive-dock@harsh.patel` followed by next steps.
+
+Then reload GNOME Shell (on Wayland, log out and back in; on X11, press `Alt+F2`, type `r`, and press `Enter`) and run:
+
 ```bash
-make zip
+gnome-extensions enable adaptive-dock@harsh.patel
+gnome-extensions prefs adaptive-dock@harsh.patel
 ```
-</details>
 
----
+## Use
 
-## 📄 License
+- `gnome-extensions enable adaptive-dock@harsh.patel` — Enable the extension.
+- `gnome-extensions disable adaptive-dock@harsh.patel` — Disable the extension, clear session memory, and reset the OSD vertical offset.
+- `gnome-extensions prefs adaptive-dock@harsh.patel` — Open preferences (`General`, `Apps`, and `Workspaces` pages).
+- `Shift+Super+D` (`toggle-dock`) — Toggle dock visibility for the focused app or window in session memory (toggles workspace baseline if no app window is focused; ignored on `Bypass` apps).
+- `Shift+Super+W` (`toggle-workspace-dock`) — Toggle the active workspace baseline in session memory and clear the active app/window session override.
+- `./install.sh` (or `make install`) — Install from local source, create `~/.config/dock-workspace-states`, and compile GSettings schemas.
+- `./install.sh --release` (or `./install.sh --latest`) — Download and extract the latest GitHub release zip instead of using local source.
+- `make zip` — Package `extension/adaptive-dock@harsh.patel` into `adaptive-dock@harsh.patel.shell-extension.zip`.
+- `./uninstall.sh` — Disable the extension and delete its installed directory while keeping saved config files.
+- `./scripts/dock-toggle-shortcut.sh` — X11 helper using `xprop` to toggle Dash to Dock `intellihide` and write `~/.config/dock-workspace-states/<workspace>.state`.
+- `./scripts/workspace-dock-toggle.sh` — X11 watcher using `xprop -spy` to apply per-workspace `.state` files to Dash to Dock `intellihide` and rename files when workspaces are renamed.
+- `./scripts/toggle_dock.sh` — Enable or disable `ubuntu-dock@ubuntu.com` via `gnome-extensions`.
+
+Older prototypes live in `legacy/` (`dock-autohide-extension/`, `dock-manager-gtk3/dock-gui.py`, `app-dock-wrapper.sh`, `dock-gui-yad.sh`) and are not installed by `install.sh`.
+
+## Undo / uninstall
+
+```bash
+./uninstall.sh
+```
+
+What you should see: `Adaptive Dock removed. Configuration in ~/.config/dock-app-states.json and ~/.config/dock-workspace-states/ was left in place.`
+
+To also remove saved app and workspace rules:
+
+```bash
+rm -rf ~/.config/dock-app-states.json ~/.config/dock-workspace-states
+```
+
+Disabling or uninstalling does **not** restore Dash to Dock / Ubuntu Dock keys (`dock-fixed`, `autohide`, `require-pressure-to-show`, `intellihide`) or clear Adaptive Dock's GSettings keys under `org.gnome.shell.extensions.adaptive-dock`. Adjust your dock settings in Dash to Dock / Ubuntu Dock preferences if you want your previous behaviour back.
+
+## If something is wrong
+
+- **Extension does nothing / log shows `Dash to Dock / Ubuntu Dock not found`**: Install and enable Dash to Dock or Ubuntu Dock, reload GNOME Shell, and re-enable Adaptive Dock.
+- **Both Dash to Dock and Ubuntu Dock are enabled**: Open preferences; the `General` tab banner provides a **Disable Ubuntu Dock** button.
+- **Dock stays auto-hidden after disabling or uninstalling**: Reset `dock-fixed`, `autohide`, `require-pressure-to-show`, and `intellihide` in Dash to Dock / Ubuntu Dock settings.
+- **Workspace rule edits do not apply right away**: The extension watches `~/.config/dock-app-states.json` for changes, not `~/.config/dock-workspace-states/`; switch focus or workspace to apply an edited `.state` file.
+- **Workspace name containing `/` does not match its rule**: `prefs.js` replaces `/` with `-` when writing `.state` files, whereas `extension.js` reads the raw workspace name. Avoid `/` in workspace names.
+- **Wrong app matches a rule**: If no exact ID matches, lookup falls back to case-insensitive substring matching. Use full `.desktop` base IDs in `~/.config/dock-app-states.json`.
+- **Shortcut has no effect**: `Shift+Super+D` does nothing on `Bypass` apps. Check bindings under Preferences > General > Keyboard Shortcuts.
+- **`scripts/` helpers fail on Wayland**: `dock-toggle-shortcut.sh` and `workspace-dock-toggle.sh` rely on `xprop` (X11 only) and hardcode the Dash to Dock schema directory.
+- **Release download fails**: `install.sh --release` needs `curl` or `wget` and `unzip` or `python3`; run `./install.sh` from a clone when offline.
+
+## How it works
+
+On focus, workspace, and app-rule changes, `extension.js` resolves visibility in order: **Bypass** (keep last non-bypassed state) > **session override** (per window or per app) > **persistent app rule** (`~/.config/dock-app-states.json`) > **session workspace override** > **persistent workspace rule** (`~/.config/dock-workspace-states/<name>.state`) > keep last state if the workspace has windows > **show**. It keeps Dash to Dock / Ubuntu Dock `dock-fixed = false` and `autohide = true`, maps `edge-hover-reveal` to `!require-pressure-to-show`, and toggles `intellihide` (`true` = show, `false` = hide). Focus loss is deferred by 300 ms to avoid flicker during popups and window switches.
+
+See [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) for full precedence rules, GSettings keys, file formats, and preferences behaviour.
+
+## What is tested and not
+
+Metadata version `2`, read from commit `0cca966`. There are no automated tests or recorded test results yet.
+
+- **Declared, not verified:** GNOME Shell `46` to `50`; Wayland and X11; Dash to Dock and Ubuntu Dock.
+- **Not built:** per-screen (multi-monitor) visibility.
+- **Not verified:** the helper scripts in `scripts/` and the prototypes in `legacy/`.
+
+## Links
+
+- [How it works](docs/HOW-IT-WORKS.md)
+- [Repository](https://github.com/harshp2008/Adaptive-Dock)
+- [Dash to Dock](https://github.com/micheleg/dash-to-dock)
+
+## License
 
 This project is licensed under the [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html).
