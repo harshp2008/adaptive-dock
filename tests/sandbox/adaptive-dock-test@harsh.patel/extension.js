@@ -1,7 +1,7 @@
 // Sandbox-only test driver for Adaptive Dock (experiments 07 and 09).
 // Runs inside a headless gnome-shell, drives real Wayland test windows, and
 // writes results to $XDG_STATE_HOME/adtest/results.json. ADTEST_SCENARIO picks
-// the run: two (default), legacy, zero or open; see tests/sandbox/run.sh.
+// the run: two (default), upgrade, legacy, zero or open; see tests/sandbox/run.sh.
 // Never install this into a real session.
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import GLib from 'gi://GLib';
@@ -31,6 +31,7 @@ export default class AdTest extends Extension {
         const scenario = GLib.getenv('ADTEST_SCENARIO') ?? 'two';
         const run = {
             two: () => this._run(),
+            upgrade: () => this._runUpgrade(),
             legacy: () => this._runLegacy(),
             zero: () => this._runZero(),
             open: () => this._runOpen(),
@@ -314,6 +315,42 @@ export default class AdTest extends Extension {
         this.focus(chrome);
         await settle();
         await all('L9 both docks show again', true);
+        this._note('END');
+    }
+
+    // First start over single-screen rule files, which run.sh seeds before the
+    // shell starts. The main screen takes them over; a second screen does not.
+    async _runUpgrade() {
+        await sleep(5000);
+        const ad = this.ad;
+        if (!ad) throw new Error('Adaptive Dock not running');
+        this.setOnlyPrimary(false);
+        const [k0, k1] = [ad._monitorKeyForIndex(0), ad._monitorKeyForIndex(1)];
+        const doc = JSON.parse(this.read('dock-monitor-app-states.json') ?? 'null');
+        this._check('U1 old app rules are copied to the main screen only',
+            doc?.monitors?.[k0]?.['test.Movie'] === 'hide' && doc?.monitors?.[k1] === undefined, JSON.stringify(doc));
+        this._check('U2 old workspace rules are copied to the main screen only',
+            this.read('dock-workspace-states', k0, 'Workspace 1.state') === 'hide' &&
+            !this.exists('dock-workspace-states', k1));
+        this._check('U3 the old files are left as they were',
+            this.read('dock-app-states.json') === '{"test.Movie":"hide"}' &&
+            this.read('dock-workspace-states', 'Workspace 1.state') === 'hide');
+
+        const show = async (name, want) => {
+            await this.apply();
+            const s = await this.snapshot();
+            this._check(name, JSON.stringify(s) === JSON.stringify(want), JSON.stringify(s));
+        };
+        const movie = await this.openOn('test.Movie', 0, 0);
+        this.focus(movie);
+        await show('U4 the old app rule still hides the main dock; the second dock shows', [false, true]);
+        movie.move_to_monitor(1);
+        await sleep(500);
+        this.focus(movie);
+        await show('U5 on the second screen the old rule does not apply; the main dock follows the old workspace rule', [false, true]);
+        const other = await this.openOn('test.Other', 0, 0);
+        this.focus(other);
+        await show('U6 an app without a rule gets the old workspace rule on the main screen', [false, true]);
         this._note('END');
     }
 

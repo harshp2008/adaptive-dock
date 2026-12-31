@@ -4,6 +4,7 @@
 #
 # Usage: tests/sandbox/run.sh [scenario ...]
 #   two     two virtual monitors, per-screen behaviour (experiment 07)
+#   upgrade two virtual monitors, first start over single-screen rule files
 #   legacy  two virtual monitors with per-monitor isolation off
 #   zero    no monitor at all
 #   open    GNOME opens the settings window itself
@@ -23,7 +24,7 @@ AD_DUMP="${AD_DUMP:-$BACKUP/adaptive-dock.dconf}"
 run_scenario() {
     local scenario="$1" monitors
     case "$scenario" in
-        two|legacy)  monitors="--virtual-monitor 1920x1080 --virtual-monitor 1280x800" ;;
+        two|upgrade|legacy)  monitors="--virtual-monitor 1920x1080 --virtual-monitor 1280x800" ;;
         zero) monitors="" ;;
         open) monitors="--virtual-monitor 1920x1080 --virtual-monitor 1280x800" ;;
         *) echo "unknown scenario: $scenario" >&2; return 2 ;;
@@ -35,6 +36,11 @@ run_scenario() {
         # Old single-screen rules that must not move to a made-up screen.
         mkdir -p "$SB/config/dock-workspace-states"
         printf '%s' '{"test.Legacy":"hide"}' >> "$SB/config/dock-app-states.json"
+        printf '%s' hide >> "$SB/config/dock-workspace-states/Workspace 1.state"
+    elif [ "$scenario" = upgrade ]; then
+        # What a user of the single-screen version has on disk.
+        mkdir -p "$SB/config/dock-workspace-states"
+        printf '%s' '{"test.Movie":"hide"}' >> "$SB/config/dock-app-states.json"
         printf '%s' hide >> "$SB/config/dock-workspace-states/Workspace 1.state"
     fi
 
@@ -103,7 +109,7 @@ PY
 }
 
 SCENARIOS=("$@")
-[ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(two legacy zero open)
+[ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(two upgrade legacy zero open)
 
 STATE_BEFORE="$(real_state_sum)"
 DCONF_BEFORE="$(real_dconf_sum)"

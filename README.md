@@ -115,7 +115,7 @@ See [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) for the full order, GSettings k
 
 ```bash
 tests/unit/run.sh        # rule files and old-screen records (needs gjs only)
-tests/sandbox/run.sh     # the extension in headless GNOME Shell: two screens, isolation off, no screen, opening preferences
+tests/sandbox/run.sh     # the extension in headless GNOME Shell: two screens, upgrading, isolation off, no screen, opening preferences
 tests/sandbox/prefs.sh   # clicks through the settings window with two virtual screens
 ```
 
