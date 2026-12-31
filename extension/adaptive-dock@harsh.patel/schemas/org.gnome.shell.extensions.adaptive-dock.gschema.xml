@@ -81,6 +81,11 @@
       <summary>Per-screen default dock state</summary>
       <description>JSON map from screen key (eDP-1, USC-UScreen, ...) to "show" or "hide", used when no app or workspace rule matches. Screens not listed use default-workspace-state.</description>
     </key>
+    <key name="rules-revision" type="i">
+      <default>0</default>
+      <summary>Signal that the rule files changed</summary>
+      <description>Incremented by preferences after editing rule files, so GNOME Shell applies them at once.</description>
+    </key>
     <key name="default-workspace-state" type="s">
       <default>'show'</default>
       <summary>Default workspace dock behavior</summary>

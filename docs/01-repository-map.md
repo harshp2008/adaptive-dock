@@ -2,7 +2,7 @@
 
 ## 1. Overview and Target Version Range
 
-- **Repository Path**: `~/Documents/GITHUB PROJECTS/adaptive-dock`
+- **Repository Path**: the repository root
 - **Target GNOME Shell Versions** (from `metadata.json` line 6):
   ```json
   "shell-version": ["46", "47", "48", "49", "50"]
@@ -115,37 +115,29 @@ Below is the exhaustive inventory of monitor-agnostic assumptions baked into the
 ### 4.1 Application State Store (`~/.config/dock-app-states.json`)
 Current format is a single JSON document mapping application identifiers to state strings (`"show"`, `"hide"`, `"bypass"`):
 
-**Live Sample from Host Disk**:
+**Example** (made-up entries):
 ```json
 {
-  "ai.storyteller.pdfcraft": "show",
-  "chrome-agimnkijcaahngcdmfeangaknmldooml-Default": "hide",
-  "chrome-cinhimbnkkaeohfgghhklpknlkffjgod-Default": "hide",
   "com.google.Chrome": "show",
-  "dev.gustavosett.clipboard-history": "bypass",
   "google-chrome": "show",
-  "io.github.harshp2008.win11clip": "bypass",
-  "software-properties-drivers": "show",
-  "win11-clipboard-history": "bypass",
-  "win11-clipboard-history-bin": "bypass",
-  "win11clip": "bypass",
-  "win11clip-bin": "bypass"
+  "org.example.Editor": "hide",
+  "org.example.ClipboardManager": "bypass"
 }
 ```
 
 ### 4.2 Workspace State Store (`~/.config/dock-workspace-states/`)
 Current format stores individual text files named `<workspaceName>.state`. Content contains unquoted plain-text tokens representing visibility (`"true"`, `"false"`, `"show"`, `"hide"`).
 
-**Live Samples from Host Disk**:
-- File: `/home/harsh/.config/dock-workspace-states/General.state`
+**Examples** (made-up workspace names):
+- File: `~/.config/dock-workspace-states/Code.state`
   ```text
   false
   ```
-- File: `/home/harsh/.config/dock-workspace-states/College Admission.state`
+- File: `~/.config/dock-workspace-states/Writing Room.state`
   ```text
   true
   ```
-- File: `/home/harsh/.config/dock-workspace-states/spawn-at.state`
+- File: `~/.config/dock-workspace-states/Chat.state`
   ```text
   show
   ```

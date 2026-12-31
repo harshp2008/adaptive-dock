@@ -57,6 +57,7 @@ When `per-monitor-isolation` is `false`:
 - **No data is lost during rollback**:
   - The per-monitor files (`dock-monitor-app-states.json` and `dock-workspace-states/<connector>/`) are preserved on disk.
   - If the user re-enables `per-monitor-isolation` at any time in the future, their per-monitor configurations are instantly restored without reconfiguration.
+- **Related files**: `dock-monitor-seen.json` records when each screen was last connected, and `dock-monitor-removed/` keeps copies of records removed from the settings window. Delete them too for a clean slate.
 - **Manual Purge (Optional)**:
   If a user desires a completely clean slate removing all per-monitor data:
   ```bash
