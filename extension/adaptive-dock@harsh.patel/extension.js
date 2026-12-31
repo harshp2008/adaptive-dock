@@ -1157,7 +1157,8 @@ export default class AdaptiveDock extends Extension {
             const monitorIndex = isIsolated ? targetMonitorIndex : -1;
             const geom = this._getDockGeometry(monitorIndex);
             const extraOffset = this._kb ? this._kb.get_int('notification-vertical-offset') : 0;
-            const offset = Math.max(0, geom.recommendedOffset + extraOffset);
+            const lift = (this._kb?.get_boolean('auto-elevate-dock') ?? true) ? geom.recommendedOffset : 0;
+            const offset = Math.max(0, lift + extraOffset);
 
             // Apply ephemeral elevation strictly to the relevant OSD windows
             if (Main.osdWindowManager?._osdWindows) {
