@@ -6,6 +6,9 @@
 # written. Dash to Dock is copied (read only) from your extensions folder; set
 # DTD_DIR to use another copy. AD_SRC picks another copy of the extension, for
 # example an older commit to compare against.
+#
+# The sandbox has no way out to the web: GNOME Shell would otherwise ask
+# extensions.gnome.org for updates, sending the extension ids.
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 UUID="adaptive-dock@harsh.patel"
@@ -83,6 +86,7 @@ sandbox_run() {
         XDG_DATA_HOME="$SB/data" XDG_CONFIG_HOME="$SB/config" XDG_CACHE_HOME="$SB/cache" \
         XDG_STATE_HOME="$SB/state" XDG_RUNTIME_DIR="$SB/runtime" \
         XDG_DATA_DIRS="/usr/local/share:/usr/share" \
+        http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 \
         SB="$SB" "${extra[@]}" \
         dbus-run-session -- "$@"
 }
