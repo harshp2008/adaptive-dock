@@ -111,5 +111,14 @@
       <summary>Per-monitor dock isolation</summary>
       <description>When true, dock visibility rules, shortcuts, session state, and OSD notifications are isolated per monitor.</description>
     </key>
+    <key name="usage-logging" type="b">
+      <default>false</default>
+      <summary>Record app usage for hide/show suggestions</summary>
+      <description>Keep a 14-day log on this computer of which app had focus, on which screen, whether the dock was shown, and app shortcut presses. No window titles.</description>
+    </key>
+    <key name="usage-cleared" type="i">
+      <default>0</default>
+      <summary>Counter the settings window increments after clearing the usage log</summary>
+    </key>
   </schema>
 </schemalist>

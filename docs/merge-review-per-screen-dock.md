@@ -4,6 +4,8 @@ Written 2026-12-31. `main` at `1d9306e`, `fix/per-screen-dock` at `94a5a6f`, com
 
 **The merge itself is waiting for your decision.** Nothing was merged into `main` or into `fix/per-screen-dock`.
 
+Added later the same day: `feat/usage-suggestions` sits on top of this branch ([experiment 10](05-experiments/experiment-10-usage-suggestions.md)). It also fixes one bug of the per-screen work: without the per-screen dock bridge, moving focus between screens did not update the dock setting.
+
 ## Recommendation
 
 1. Merge the `feat/per-screen-settings` pull request into `fix/per-screen-dock`.

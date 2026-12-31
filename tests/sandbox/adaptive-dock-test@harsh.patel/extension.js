@@ -1,7 +1,8 @@
 // Sandbox-only test driver for Adaptive Dock (experiments 07 and 09).
 // Runs inside a headless gnome-shell, drives real Wayland test windows, and
 // writes results to $XDG_STATE_HOME/adtest/results.json. ADTEST_SCENARIO picks
-// the run: two (default), upgrade, legacy, zero or open; see tests/sandbox/run.sh.
+// the run: two (default), upgrade, legacy, zero, usage or open; see
+// tests/sandbox/run.sh.
 // Never install this into a real session.
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import GLib from 'gi://GLib';
@@ -34,6 +35,7 @@ export default class AdTest extends Extension {
             upgrade: () => this._runUpgrade(),
             legacy: () => this._runLegacy(),
             zero: () => this._runZero(),
+            usage: () => this._runUsage(),
             open: () => this._runOpen(),
         }[scenario];
         run().catch(e => {
@@ -87,8 +89,8 @@ export default class AdTest extends Extension {
         return out;
     }
 
-    spawn(appId) {
-        const [, pid] = GLib.spawn_async(null, ['gjs', WIN_JS, appId, appId], null, GLib.SpawnFlags.SEARCH_PATH, null);
+    spawn(appId, title = appId) {
+        const [, pid] = GLib.spawn_async(null, ['gjs', WIN_JS, appId, title], null, GLib.SpawnFlags.SEARCH_PATH, null);
         return pid;
     }
 
@@ -96,8 +98,8 @@ export default class AdTest extends Extension {
         return global.display.list_all_windows().find(w => w.get_wm_class() === appId || w.get_gtk_application_id?.() === appId) ?? null;
     }
 
-    async openOn(appId, monitor, ws = null) {
-        this.spawn(appId);
+    async openOn(appId, monitor, ws = null, title = appId) {
+        this.spawn(appId, title);
         let w = null;
         for (let t = 0; t < 60 && !w; t++) {
             await sleep(100);
@@ -118,6 +120,9 @@ export default class AdTest extends Extension {
     writeAppRules(doc) {
         GLib.file_set_contents(GLib.build_filenamev([CFG, 'dock-monitor-app-states.json']), JSON.stringify({version: 1, monitors: doc}, null, 2));
         this.ad._loadMonitorAppStates();
+        // The extension also watches this file, but the watch falls back to slow
+        // polling when the machine is out of inotify instances.
+        this.ad._apply(true);
     }
 
     wsRule(key, wsName, state) {
@@ -416,6 +421,164 @@ export default class AdTest extends Extension {
         this._note('END');
     }
 
+    // The usage log and the suggestions made from it (experiment 10).
+    async _runUsage() {
+        await sleep(5000);
+        const ad = this.ad;
+        if (!ad) throw new Error('Adaptive Dock not running');
+        const uuid = 'adaptive-dock@harsh.patel';
+        const dir = Main.extensionManager.lookup(uuid).dir;
+        const load = name => import(dir.get_child(name).get_uri());
+        const Log = await load('usagelog.js');
+        const Engine = await load('suggest.js');
+        const Actions = await load('suggeststore.js');
+        const stateDir = GLib.get_user_state_dir();
+        const now = () => Math.floor(Date.now() / 1000);
+        const events = () => {
+            this.ad._usage?.flush();
+            return Log.readEvents(stateDir, now()).events;
+        };
+        const last = () => events().at(-1);
+        const presses = () => events().filter(e => e.e === 'toggle').length;
+        const brief = e => JSON.stringify(e && [e.e, e.ids?.[0], e.screen, e.shown, e.rule]);
+        const is = (e, ...want) => brief(e) === JSON.stringify(want);
+        const forget = () => {
+            this.ad._perMonitorSessionAppStates.clear();
+            this.ad._perMonitorSessionWindowStates.clear();
+            this.ad._perMonitorSessionWorkspaceStates.clear();
+        };
+        const settle = () => sleep(600);
+        // Settings are changed from another process, as the settings window does:
+        // the extension must hear keys it has never read itself.
+        const external = (key, value) => {
+            const [, , , status] = GLib.spawn_sync(null, ['gsettings', '--schemadir', dir.get_child('schemas').get_path(),
+                'set', 'org.gnome.shell.extensions.adaptive-dock', key, `${value}`], null, GLib.SpawnFlags.SEARCH_PATH, null);
+            if (status !== 0) throw new Error(`gsettings set ${key} failed`);
+        };
+        let revision = 0;
+        const bump = key => external(key, ++revision);
+
+        this.setOnlyPrimary(false);
+        await sleep(500);
+        const [k0, k1] = [ad._monitorKeyForIndex(0), ad._monitorKeyForIndex(1)];
+        const secret = 'Private title 4711';
+        const movie = await this.openOn('test.Movie', 0, 0, secret);
+        const chrome = await this.openOn('test.Chrome', 1, 0, secret);
+        this.writeAppRules({[k0]: {'test.Movie': 'hide'}});
+
+        this.focus(movie);
+        await settle();
+        this.focus(chrome);
+        await settle();
+        ad._toggleApp();
+        ad._toggleApp();
+        await settle();
+        forget();
+        this._check('U0 off by default: nothing is recorded', ad._kb.get_boolean('usage-logging') === false &&
+            ad._usage === null && !GLib.file_test(Log.usageDir(stateDir), GLib.FileTest.EXISTS));
+
+        external('usage-logging', true);
+        await settle();
+        this._check('U1 turning it on records what has focus', is(last(), 'focus', 'test.Chrome', k1, true, undefined), brief(last()));
+        this.focus(movie);
+        await settle();
+        this._check('U2 a focus change records app, screen, state and rule', is(last(), 'focus', 'test.Movie', k0, false, 'hide'), brief(last()));
+        this.focus(chrome);
+        await settle();
+        ad._toggleApp();
+        await settle();
+        this._check('U3 an app press records the new state', is(last(), 'toggle', 'test.Chrome', k1, false, undefined), brief(last()));
+        ad._toggleWorkspace();
+        ad._toggleWorkspace();
+        await settle();
+        this._check('U4 the workspace shortcut changes the logged state but is not an app press',
+            presses() === 1 && is(last(), 'focus', 'test.Chrome', k1, true, undefined), `${presses()} ${brief(last())}`);
+
+        forget();
+        this.writeAppRules({[k0]: {'test.Movie': 'hide'}, [k1]: {'test.Chrome': 'bypass'}});
+        ad._toggleApp();
+        await settle();
+        this._check('U5 a press on a bypassed app is not recorded', presses() === 1);
+        this.writeAppRules({[k0]: {'test.Movie': 'hide'}});
+
+        ad._kb.set_boolean('persist-app-shortcut-state', true);
+        this.focus(movie);
+        await settle();
+        ad._toggleApp();
+        await settle();
+        this._check('U6 a press that also saves the rule is logged under that rule',
+            is(last(), 'toggle', 'test.Movie', k0, true, 'show'), brief(last()));
+        ad._kb.set_boolean('persist-app-shortcut-state', false);
+        forget();
+
+        let raw = '';
+        for (const e of events()) {
+            const [, bytes] = GLib.file_get_contents(GLib.build_filenamev([Log.usageDir(stateDir), `${Log.dayName(e.t)}.jsonl`]));
+            raw = new TextDecoder().decode(bytes);
+        }
+        const keys = new Set(raw.trim().split('\n').flatMap(l => Object.keys(JSON.parse(l))));
+        this._check('U7 window titles never reach the log', raw.length > 0 && !raw.includes('Private') && !raw.includes('4711'));
+        this._check('U7 and no field beyond the known ones',
+            [...keys].every(k => ['t', 'e', 'ids', 'screen', 'shown', 'rule'].includes(k)), [...keys].join(','));
+
+        const isPrimary = s => s === k0;
+        const made = () => Engine.suggest(events(), {now: now() + 1, ruleFor: Actions.ruleReader(CFG, isPrimary),
+            decisions: Actions.loadDecisions(stateDir), options: {...Engine.OPTIONS, minToggles: 1, minDays: 1}});
+        const wanted = made().find(s => s.app === 'test.Chrome');
+        this._check('U8 the engine reads the real log', wanted?.screen === k1 && wanted?.action === 'hide', JSON.stringify(made()));
+
+        this.focus(chrome);
+        await settle();
+        const actions = new Actions.Decisions(stateDir, CFG, {isPrimary});
+        actions.accept(wanted);
+        bump('rules-revision');
+        await settle();
+        let docks = await this.snapshot();
+        this._check('U9 Accept sets the rule and that dock follows at once', docks[1] === false, JSON.stringify(docks));
+        this._check('U9 and it is not offered again', !made().some(s => s.app === 'test.Chrome'));
+        actions.undo();
+        bump('rules-revision');
+        await settle();
+        docks = await this.snapshot();
+        this._check('U10 Undo takes the rule away and the dock shows again', docks[1] === true, JSON.stringify(docks));
+
+        await Main.extensionManager.disableExtension(uuid);
+        await sleep(800);
+        const atDisable = Log.readEvents(stateDir, now()).events;
+        this._check('U11 disabling (also the lock screen) ends the app\'s time', atDisable.at(-1)?.e === 'end', brief(atDisable.at(-1)));
+        await Main.extensionManager.enableExtension(uuid);
+        await sleep(2500);
+        this.focus(movie);
+        await settle();
+        this._check('U11 and recording goes on after enabling', events().length > atDisable.length && last().ids?.[0] === 'test.Movie', brief(last()));
+
+        Log.clear(stateDir);
+        bump('usage-cleared');
+        await settle();
+        const after = events();
+        this._check('U12 after Clear only what has focus now is there', after.length === 1 && after[0].ids[0] === 'test.Movie', `${after.length}`);
+
+        external('usage-logging', false);
+        await settle();
+        const count = events().length;
+        this.focus(chrome);
+        await settle();
+        this._check('U13 turned off, nothing more is recorded', this.ad._usage === null && events().length === count, `${count} ${events().length}`);
+
+        this.ad._kb.set_boolean('per-monitor-isolation', false);
+        await sleep(1200);
+        this.ad._kb.set_boolean('usage-logging', true);
+        forget();
+        this.ad._sessionAppStates.clear();
+        this.focus(chrome);
+        await settle();
+        this.ad._toggleApp();
+        await settle();
+        this._check('U14 isolation off: a press is logged for all screens',
+            last()?.e === 'toggle' && last()?.screen === '*', brief(last()));
+        this._note('END');
+    }
+
     async _run() {
         await sleep(5000);
         const ad = this.ad;
@@ -593,6 +756,41 @@ export default class AdTest extends Extension {
         }
         await sleep(1500);
         this._check('T9 five quick drop/reconnect cycles: still two docks and bridge OK', (await this.docks()).length === 2 && ad._dockBridge.available);
+
+        // Without the per-screen bridge one setting drives every dock, decided by
+        // the focused screen: moving focus to another screen must update it.
+        const bridge = ad._dockBridge;
+        bridge.clearAll();
+        ad._dockBridge = {available: false, set: () => false, state: () => undefined,
+            clearAll() {}, prune() {}, load() {}, destroy() {}};
+        this.setOnlyPrimary(false);
+        await sleep(600);
+        ad._perMonitorSessionAppStates?.clear();
+        ad._perMonitorSessionWorkspaceStates?.clear();
+        this.writeAppRules({[k0]: {'test.Movie': 'hide'}, [k1]: {'test.Chrome': 'show'}});
+        const active = global.workspace_manager.get_active_workspace_index();
+        for (const [w, m] of [[movie, 0], [chrome, 1]]) {
+            w.change_workspace_by_index(active, false);
+            w.move_to_monitor(m);
+        }
+        await sleep(600);
+        // Make both the top window of their screen first, so that from here on
+        // only the focus moves.
+        this.focus(chrome);
+        await sleep(600);
+        this.focus(movie);
+        await sleep(600);
+        ad._apply(true);
+        const one = () => dtdSettings.get_boolean('intellihide');
+        this._check('T13 one setting: focus on the screen with a hide rule hides', one() === false);
+        this.focus(chrome);
+        await sleep(600);
+        this._check('T13 one setting: moving focus to the other screen shows', one() === true);
+        this.focus(movie);
+        await sleep(600);
+        this._check('T13 one setting: and moving it back hides again', one() === false);
+        ad._dockBridge = bridge;
+        ad._apply(true);
 
         // Disable gives docks back to Dash to Dock
         const ext = Main.extensionManager.lookup('adaptive-dock@harsh.patel');

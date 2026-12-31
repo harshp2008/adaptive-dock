@@ -16,6 +16,8 @@ Gio.Resource.load('/usr/share/gnome-shell/org.gnome.Shell.Extensions.src.gresour
 const load = async name => import(`file://${EXT}/${name}`);
 const Store = await load('screenstore.js');
 const Records = await load('screenrecords.js');
+const Log = await load('usagelog.js');
+const Actions = await load('suggeststore.js');
 const {readScreens} = await load('prefs-screens.js');
 const Prefs = (await load('prefs.js')).default;
 
@@ -111,15 +113,46 @@ Store.writeText(Store.paths(CFG).seen, JSON.stringify({version: 1, screens: {
     'DVI-I-2': {lastSeen: now - 45 * DAY},
 }}));
 
+// ---- a made-up usage log: two habits on apps this system has, and one wish ----
+
+const installed = Gio.AppInfo.get_all().filter(a => a.should_show())
+    .sort((a, b) => a.get_display_name().localeCompare(b.get_display_name()));
+const [habitApp, overrideApp] = installed.slice(-2).map(a => ({
+    id: a.get_id().replace(/\.desktop$/, ''), name: a.get_display_name(),
+}));
+const WISHED = 'org.example.Wished';
+const stateDir = GLib.get_user_state_dir();
+const made = [];
+// Five presses on three earlier days, ten minutes apart, each after some time
+// with the app in focus.
+for (const [app, screen, shownAfter, rule] of [[habitApp, main, false, undefined], [overrideApp, second, true, 'hide']]) {
+    [3, 3, 2, 2, 1].forEach((ago, i) => {
+        const t = now - ago * DAY + i * 600 + (rule ? 30000 : 0);
+        const base = {ids: [app.id], screen: screen.key, ...(rule ? {rule} : {})};
+        made.push({t, e: 'focus', ...base, shown: !shownAfter});
+        made.push({t: t + 120, e: 'toggle', ...base, shown: shownAfter});
+        made.push({t: t + 180, e: 'end'});
+    });
+}
+const byDay = new Map();
+for (const event of made.sort((a, b) => a.t - b.t)) {
+    const day = Log.dayName(event.t);
+    byDay.set(day, `${byDay.get(day) ?? ''}${JSON.stringify(event)}\n`);
+}
+for (const [day, text] of byDay)
+    Store.writeText(GLib.build_filenamev([Log.usageDir(stateDir), `${day}.jsonl`]), text);
+Store.setMonitorApp(CFG, second.key, overrideApp.id, 'hide', false);
+Store.writeText(Actions.wishesPath(CFG), JSON.stringify({apps: {[WISHED]: 'hide'}}));
+
 async function run(window, pages, toasts, settings) {
-    const [general, apps, workspaces] = pages;
+    const [general, apps, workspaces, suggestions] = pages;
     const states = () => JSON.parse(settings.get_string('monitor-default-states'));
     const revision = () => settings.get_int('rules-revision');
     await sleep(1500);
 
     check('P0 two screens are read, the main one first',
         readScreens().list.length === 2 && main.isPrimary && !second.isPrimary);
-    check('P0 three pages', pages.length === 3);
+    check('P0 four pages', pages.length === 4);
 
     // ---- Apps page: the per-screen selector (UX audit B1) ----
     window.set_visible_page(apps);
@@ -298,6 +331,132 @@ async function run(window, pages, toasts, settings) {
     settings.set_boolean('per-monitor-isolation', true);
     await sleep(800);
     check('P13 isolation on again: selector and defaults return', shown(scope) && shown(defaults));
+
+    await runSuggestions(window, pages, toasts, settings);
+}
+
+async function runSuggestions(window, pages, toasts, settings) {
+    const [, apps, , page] = pages;
+    // The two virtual screens share a make, so the page adds the connector.
+    const on = screen => (main.name === second.name ? `${screen.name} (${screen.connector})` : screen.name);
+    const group = () => groupOf(page, 'Suggested rules');
+    const history = () => groupOf(page, 'Last 14 days');
+    const list = () => rows(group()).map(r => `${r.title}: ${r.subtitle}`);
+    const row = (title, part = '') => rows(group()).find(r => r.title === title && r.subtitle.includes(part));
+    const press = async widget => {
+        widget.emit('clicked');
+        await sleep();
+    };
+    const undoB = byTooltip(group(), 'Undo');
+    const redoB = byTooltip(group(), 'Redo');
+    const mainRule = id => Store.readMonitorApps(CFG, main.key, true)[id];
+    const secondRule = id => Store.readMonitorApps(CFG, second.key, false)[id];
+    const decided = () => Actions.loadDecisions(stateDir);
+    const logged = () => Log.readEvents(stateDir, Math.floor(Date.now() / 1000)).events.length;
+
+    window.set_visible_page(page);
+    await sleep(800);
+    const recordRow = rows(page).find(r => r.title === 'Record app usage');
+    check('S1 recording is off until the person turns it on', !recordRow.active && !settings.get_boolean('usage-logging'));
+    check('S1 two habits and the wish on both screens', rows(group()).length === 4 &&
+        rows(group()).map(r => r.title).sort().join('|') === [habitApp.name, overrideApp.name, WISHED, WISHED]
+            .map(t => GLib.markup_escape_text(t, -1)).sort().join('|'), list().join(' | '));
+    check('S2 the habit says what was seen', row(GLib.markup_escape_text(habitApp.name, -1))?.subtitle ===
+        `Hide the dock on ${on(main)} · you hid it 5 times on 3 days`, list().join(' | '));
+    check('S2 overriding a rule says so', row(GLib.markup_escape_text(overrideApp.name, -1))?.subtitle ===
+        `Show the dock on ${on(second)} · the rule says hide, but you showed it 5 times on 3 days`, list().join(' | '));
+    check('S2 a wish says it was asked for', row(WISHED, on(main))?.subtitle === `Hide the dock on ${on(main)} · you asked for this`);
+    check('S3 the history lists both apps with time and presses', rows(history()).length === 2 &&
+        rows(history())[0].subtitle.includes('15 min') && rows(history())[0].subtitle.includes('you hid it'),
+        rows(history()).map(r => r.subtitle).join(' | '));
+    check('S3 nothing to undo or redo yet', !undoB.sensitive && !redoB.sensitive);
+    shot(window, 'suggestions');
+
+    const habitTitle = GLib.markup_escape_text(habitApp.name, -1);
+    const appRow = () => rows(groupOf(apps, 'Per-app dock behaviour')).find(r => r.title === habitTitle);
+    const appCombo = rows(groupOf(apps, 'Display Scope'))[0];
+    appCombo.selected = 0;
+    await sleep();
+    const revision = settings.get_int('rules-revision');
+    await press(byLabel(row(habitTitle), 'Accept'));
+    check('S4 Accept writes the rule for that screen only', mainRule(habitApp.id) === 'hide' && secondRule(habitApp.id) === undefined);
+    check('S4 GNOME Shell is told, the row goes, the message offers Undo',
+        settings.get_int('rules-revision') === revision + 1 && !row(habitTitle) && toasts.at(-1)?.button_label === 'Undo' &&
+        undoB.sensitive);
+    check('S4 the Apps page shows the new rule', dropIn(appRow()).selected === 2, `${dropIn(appRow()).selected}`);
+    shot(window, 'suggestions-accepted');
+    await press(undoB);
+    check('S5 Undo takes the rule away and the suggestion returns',
+        mainRule(habitApp.id) === undefined && !!row(habitTitle) && redoB.sensitive && dropIn(appRow()).selected === 0);
+    await press(redoB);
+    check('S6 Redo sets it again', mainRule(habitApp.id) === 'hide' && !row(habitTitle) && !redoB.sensitive);
+    toasts.at(-1).emit('button-clicked');
+    await sleep();
+    check('S7 the message\'s Undo works too', mainRule(habitApp.id) === undefined && !!row(habitTitle));
+
+    await press(byLabel(row(habitTitle), 'Not now'));
+    check('S8 Not now hides it for a week without setting a rule',
+        !row(habitTitle) && mainRule(habitApp.id) === undefined && Object.keys(decided().snoozed).length === 1);
+    await press(undoB);
+    check('S8 and Undo brings it back', !!row(habitTitle) && Object.keys(decided().snoozed).length === 0);
+
+    const dismissedRow = () => rows(page).find(r => r.title === 'Dismissed suggestions');
+    check('S9 no dismissed row while nothing is dismissed', !shown(dismissedRow()));
+    await press(byTooltip(row(WISHED, on(second)), `Dismiss: never suggest this for ${WISHED}`));
+    check('S9 Dismiss removes only that screen\'s row',
+        !row(WISHED, on(second)) && !!row(WISHED, on(main)) && shown(dismissedRow()) &&
+        dismissedRow().subtitle === '1 will not be offered again',
+        `${list().join(' | ')} / ${shown(dismissedRow())} ${dismissedRow()?.subtitle}`);
+    await press(byLabel(dismissedRow(), 'Allow again'));
+    check('S9 "Allow again" offers it again', !!row(WISHED, on(second)) && !shown(dismissedRow()));
+    await press(undoB);
+    check('S9 and that step can be undone too', !row(WISHED, on(second)) && shown(dismissedRow()),
+        `${list().join(' | ')} / ${shown(dismissedRow())} ${JSON.stringify(decided())}`);
+    await press(undoB);
+    check('S9 as can the dismiss itself', !!row(WISHED, on(second)) && !shown(dismissedRow()));
+
+    const overrideTitle = GLib.markup_escape_text(overrideApp.name, -1);
+    await press(byLabel(row(overrideTitle), 'Accept'));
+    check('S10 accepting an override changes the rule', secondRule(overrideApp.id) === 'show');
+    Store.setMonitorApp(CFG, second.key, overrideApp.id, 'bypass', false);
+    await press(undoB);
+    check('S10 Undo keeps a rule changed since, and says so',
+        secondRule(overrideApp.id) === 'bypass' && toasts.at(-1).title.includes('it was changed since'), toasts.at(-1).title);
+
+    const dialogs = () => {
+        const model = Gtk.Window.get_toplevels();
+        return Array.from({length: model.get_n_items()}, (_v, i) => model.get_item(i))
+            .filter(w => w instanceof Adw.MessageDialog && w.visible);
+    };
+    const clearRow = rows(page).find(r => r.title === 'Clear history');
+    const clearB = byLabel(clearRow, 'Clear…');
+    const answer = async response => {
+        await press(clearB);
+        const dialog = dialogs().at(-1);
+        dialog?.response(response);
+        dialog?.close();
+        await sleep();
+        return !!dialog;
+    };
+    const before = logged();
+    check('S11 Clear asks first, and Cancel keeps everything', await answer('cancel') && logged() === before && before > 0);
+    const cleared = settings.get_int('usage-cleared');
+    await answer('delete');
+    check('S11 Delete removes the history and tells GNOME Shell',
+        logged() === 0 && settings.get_int('usage-cleared') === cleared + 1 && !shown(history()) && !clearRow.sensitive);
+    check('S11 the wishes stay', !!row(WISHED, on(main)));
+
+    recordRow.active = true;
+    await sleep();
+    check('S12 the switch turns recording on', settings.get_boolean('usage-logging') === true);
+    settings.set_boolean('per-monitor-isolation', false);
+    await sleep(800);
+    check('S13 isolation off: one suggestion with no screen in it', rows(group()).length === 1 &&
+        rows(group())[0].subtitle === 'Hide the dock · you asked for this', list().join(' | '));
+    await press(byLabel(rows(group())[0], 'Accept'));
+    check('S13 and Accept writes the single rule file', Store.readApps(CFG)[WISHED] === 'hide');
+    settings.set_boolean('per-monitor-isolation', true);
+    await sleep(800);
 }
 
 Adw.init();

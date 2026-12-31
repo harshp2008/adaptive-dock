@@ -9,6 +9,8 @@ import {DockBridge} from './perscreen.js';
 import {stableMonitorKey} from './monitorkey.js';
 import * as Store from './screenstore.js';
 import * as Records from './screenrecords.js';
+import * as Usage from './usagelog.js';
+import {ALL_SCREENS} from './suggest.js';
 
 // Legacy / global persistence paths
 const APP_STATES = GLib.build_filenamev([GLib.get_user_config_dir(), 'dock-app-states.json']);
@@ -170,6 +172,21 @@ export default class AdaptiveDock extends Extension {
         }
         this._dockBridge.load(() => this._apply(true));
 
+        // Usage log for the suggestions (off unless the person turns it on).
+        // Old days are removed even while it is off.
+        this._usage = null;
+        this._usageSettingId = this._kb.connect('changed::usage-logging', () => this._updateUsageLog());
+        this._usageClearedId = this._kb.connect('changed::usage-cleared', () => {
+            this._usage?.discard();
+            this._recordFocus();
+        });
+        try {
+            Usage.prune(GLib.get_user_state_dir(), Math.floor(Date.now() / 1000));
+        } catch (e) {
+            console.warn(`Adaptive Dock: could not remove old usage days: ${e.message}`);
+        }
+        this._updateUsageLog();
+
         // Perform first-run migration to initialize primary monitor rules if needed
         this._checkAndMigrate();
 
@@ -179,6 +196,9 @@ export default class AdaptiveDock extends Extension {
     }
 
     disable() {
+        // Also runs when the screen locks: ends the focused app's time.
+        this._usage?.destroy();
+        this._usage = null;
         this._noteScreensSeen(this._connectedNames);
         this._cleanSpaceBarIntegration();
 
@@ -236,6 +256,9 @@ export default class AdaptiveDock extends Extension {
             this._monDefaultsId = null;
             if (this._rulesRevisionId) this._kb.disconnect(this._rulesRevisionId);
             this._rulesRevisionId = null;
+            if (this._usageSettingId) this._kb.disconnect(this._usageSettingId);
+            if (this._usageClearedId) this._kb.disconnect(this._usageClearedId);
+            this._usageSettingId = this._usageClearedId = null;
             this._kb = null;
         }
         if (this._focusId) global.display.disconnect(this._focusId);
@@ -1010,38 +1033,11 @@ export default class AdaptiveDock extends Extension {
     }
 
     _resolveAppState(ids) {
-        if (!ids || ids.length === 0) return 'none';
-        for (const id of ids) {
-            if (this._appStates[id]) return this._appStates[id];
-        }
-        for (const id of ids) {
-            const lowerId = id.toLowerCase();
-            for (const key in this._appStates) {
-                const lowerKey = key.toLowerCase();
-                if (lowerId.includes(lowerKey) || lowerKey.includes(lowerId)) {
-                    return this._appStates[key];
-                }
-            }
-        }
-        return 'none';
+        return Store.resolveApp(this._appStates, ids);
     }
 
     _resolveMonitorAppState(connector, ids) {
-        if (!ids || ids.length === 0) return 'none';
-        const dict = this._monitorAppStates?.monitors?.[connector] || {};
-        for (const id of ids) {
-            if (dict[id]) return dict[id];
-        }
-        for (const id of ids) {
-            const lowerId = id.toLowerCase();
-            for (const key in dict) {
-                const lowerKey = key.toLowerCase();
-                if (lowerId.includes(lowerKey) || lowerKey.includes(lowerId)) {
-                    return dict[key];
-                }
-            }
-        }
-        return 'none';
+        return Store.resolveApp(this._monitorAppStates?.monitors?.[connector] || {}, ids);
     }
 
     _appState(appId) {
@@ -1327,8 +1323,10 @@ export default class AdaptiveDock extends Extension {
         const rememberSession = this._kb ? this._kb.get_boolean('remember-session-state') : true;
         const persistAppShortcuts = this._kb ? this._kb.get_boolean('persist-app-shortcut-state') : false;
 
+        let savedAsRule = false;
         if (rememberSession && appId) {
             const perWindow = this._isPerWindow(appId);
+            savedAsRule = persistAppShortcuts && !perWindow;
             if (isIsolated) {
                 if (!this._perMonitorSessionWindowStates.has(connector)) {
                     this._perMonitorSessionWindowStates.set(connector, new Map());
@@ -1377,6 +1375,13 @@ export default class AdaptiveDock extends Extension {
                     }
                 }
             }
+        }
+
+        // A press that also saved the rule is logged under that rule, so the
+        // suggestions never offer what the shortcut already did.
+        if (this._usage && (!isIsolated || this._monitorsResolved)) {
+            const ruleNow = savedAsRule ? (nextShow ? 'show' : 'hide') : appRule;
+            this._usage.toggle(ids, isIsolated ? connector : ALL_SCREENS, nextShow, ruleNow);
         }
 
         const shouldNotify = this._kb ? this._kb.get_boolean('notify-on-app-toggle') : true;
@@ -1485,6 +1490,7 @@ export default class AdaptiveDock extends Extension {
                 this._perMonitorLastShowState.set(connector, nextShow);
             }
         }
+        this._recordFocus();
 
         const shouldNotify = this._kb ? this._kb.get_boolean('notify-on-workspace-toggle') : true;
         if (shouldNotify) {
@@ -1501,7 +1507,44 @@ export default class AdaptiveDock extends Extension {
         }
     }
 
+    _updateUsageLog() {
+        if (this._kb.get_boolean('usage-logging')) {
+            this._usage ??= new Usage.UsageLog(GLib.get_user_state_dir());
+            this._recordFocus();
+        } else {
+            this._usage?.destroy();
+            this._usage = null;
+        }
+    }
+
+    // Tell the usage log what has focus now. It must never disturb the dock.
+    _recordFocus() {
+        if (!this._usage) return;
+        try {
+            const win = this._hasScreens() ? this._getFocusAppWindow() : null;
+            const ids = this._getWindowIdentifiers(win);
+            if (!win) {
+                this._usage.end();
+            } else if (!this._isIsolationEnabled()) {
+                this._usage.focus(ids, ALL_SCREENS, this._settings.get_boolean('intellihide'), this._resolveAppState(ids));
+            } else if (this._monitorsResolved && win.get_monitor() >= 0) {
+                const index = win.get_monitor();
+                const screen = this._monitorKeyForIndex(index);
+                this._usage.focus(ids, screen, this._currentMonitorShow(screen, index),
+                    this._resolveMonitorAppState(screen, ids));
+            }
+        } catch (e) {
+            console.warn(`Adaptive Dock: could not record usage: ${e.message}`);
+        }
+    }
+
     _apply(force = false) {
+        this._applyDocks(force);
+        // While a deferred check is pending, focus is only passing through.
+        if (!this._deferTimeoutId) this._recordFocus();
+    }
+
+    _applyDocks(force) {
         if (!this._settings) return;
 
         // Cancel any pending deferred fallback
@@ -1616,7 +1659,10 @@ export default class AdaptiveDock extends Extension {
         const focused = this.getFocusedMonitor();
         const focusIdx = (win && typeof win.get_monitor === 'function') ? win.get_monitor() : -1;
         const plan = [];
-        const keyParts = [`${wsIndex}`, `${this._workspacesOnlyOnPrimary() ? 'p' : 'a'}`];
+        // The focused screen counts too: without the per-screen bridge it alone
+        // decides the one dock setting, and focus can move between two windows
+        // that are already on top of their screens.
+        const keyParts = [`${wsIndex}`, `${this._workspacesOnlyOnPrimary() ? 'p' : 'a'}`, `f${focused.index}`];
         for (let i = 0; i < nMonitors; i++) {
             const key = this._monitorKeyForIndex(i);
             const mwin = (win && focusIdx === i) ? win : this._topWindowOnMonitor(i);

@@ -13,7 +13,11 @@ This document explains the runtime logic, configuration files, GSettings keys, a
 | `monitorkey.js` | both | The name a screen's rules are saved under |
 | `screenstore.js` | both | Reading and writing the rule files |
 | `screenrecords.js` | both | When each screen was last seen; removing and restoring old records |
-| `schemas/*.gschema.xml` | both | The 22 GSettings keys |
+| `usagelog.js` | both | The usage log: writing (Shell), reading and clearing (settings window) |
+| `suggest.js` | settings window | Suggestions and per-app totals from the log; no file access |
+| `suggeststore.js` | settings window | Accept, Not now, Dismiss, with undo and redo; decisions and wishes files |
+| `prefs-suggestions.js` | settings window | The `Suggestions` page |
+| `schemas/*.gschema.xml` | both | The 24 GSettings keys |
 
 ## Finding the Dock
 
@@ -65,7 +69,7 @@ Names come from Mutter's `DisplayConfig.GetCurrentState`, asked asynchronously a
 4. `win.get_gtk_application_id()`
 5. `win.get_sandboxed_app_id()`
 
-App rules are looked up in the screen's entry of `dock-monitor-app-states.json` (`_resolveMonitorAppState`), or in `dock-app-states.json` with isolation off (`_resolveAppState`):
+App rules are looked up in the screen's entry of `dock-monitor-app-states.json` (`_resolveMonitorAppState`), or in `dock-app-states.json` with isolation off (`_resolveAppState`). Both use `resolveApp` in `screenstore.js`, which the suggestions use too:
 
 1. Exact key match for each identifier in order.
 2. Fallback case-insensitive substring match (`lowerId.includes(lowerKey) || lowerKey.includes(lowerId)`).
@@ -74,7 +78,7 @@ App rules are looked up in the screen's entry of `dock-monitor-app-states.json` 
 ## Visibility Precedence (`_apply`)
 
 1. **Focus-loss deferral**: with no app window focused (and not forced), `_apply()` waits 300 ms, so launchers and popups do not flicker the dock.
-2. **De-duplication**: skipped if nothing that matters changed (workspace, the workspaces-on-main-only flag, and the window each screen follows).
+2. **De-duplication**: skipped if nothing that matters changed (workspace, the workspaces-on-main-only flag, the focused screen, and the window each screen follows).
 3. **Per screen** (`_decideMonitor`), in this order:
    1. **Bypass** app rule: keep that screen's last state.
    2. **Session override** for the window or app (only when `remember-session-state` is on; `per-window-apps`, `per-app-apps` and `remember-per-window` pick which).
@@ -130,6 +134,50 @@ After editing rule files, `prefs.js` increments `rules-revision`, so the extensi
 
 **Screens not connected** lists saved rules whose screen is absent. The extension records when each screen was last connected in `dock-monitor-seen.json`; a screen with no record is counted from when it was first noticed. Removing writes a copy to `dock-monitor-removed/<time>.json` first. Undo restores it without overwriting anything saved since; Redo skips screens that are connected again. A removed screen is not re-created from old rule files at the next start.
 
+## Usage Log and Suggestions
+
+Design: [experiment 06, section 5](05-experiments/experiment-06-two-screen-dock-and-usage-suggestions.md). What was built and why: [experiment 10](05-experiments/experiment-10-usage-suggestions.md).
+
+### The log
+
+Written only while `usage-logging` is on. One file per local day, `~/.local/state/adaptive-dock/usage/YYYY-MM-DD.jsonl` (folder `0700`, files `0600`), one JSON object per line:
+
+```json
+{"t":1798690000,"e":"focus","ids":["org.gnome.Totem","totem"],"screen":"eDP-1","shown":false,"rule":"hide"}
+{"t":1798690060,"e":"toggle","ids":["org.gnome.Totem","totem"],"screen":"eDP-1","shown":true,"rule":"hide"}
+{"t":1798690120,"e":"end"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `t` | Unix time in seconds |
+| `e` | `focus` (the focused app, screen or state changed), `toggle` (the app shortcut), `end` (no app focused, or the extension was disabled, which includes the lock screen) |
+| `ids` | The window's app ids, best first, at most 5. Paths, `window:N` stand-ins and text over 128 characters are left out |
+| `screen` | The screen's rule name, or `*` with isolation off |
+| `shown` | Whether that screen's dock is shown (after the press, for `toggle`) |
+| `rule` | The app rule then in force, if any. A press that also saved the rule is logged under the saved rule |
+
+Events are buffered for up to 10 seconds (64 lines at most). Limits: 512 KiB a day (focus events stop at 384 KiB, so presses still fit), 4 MiB in all (oldest days go first), 14 days kept. Old days are removed when the extension is enabled and on the first write of a day. A broken line is skipped on reading; after half a line, the next write starts a new one. Symbolic links are neither followed nor written to. A write that fails loses those events and logs one warning.
+
+### The engine
+
+`suggest()` groups events by screen and app (by app alone with isolation off) and offers a rule when:
+
+- presses made **while the current rule was in force**, and after the last Accept for that app and screen, number at least 5 (`minToggles`). Presses less than 15 s apart (`burstSeconds`) are merged: they count once, or not at all if the dock ends as it began,
+- on at least 3 different days (`minDays`),
+- at least 70% the same way (`share`),
+- and the current rule does not already do that. `bypass` apps are never suggested.
+
+Time with the dock hidden is reported but not used, because it mostly repeats the rules already in force. One stretch of focus counts for at most 30 minutes.
+
+Rules listed in `dock-suggestion-wishes.json` are offered on each connected screen until set, accepted once, or dismissed. A habit for the same app and screen takes their place.
+
+### Decisions, undo and redo
+
+`~/.local/state/adaptive-dock/suggestions.json` holds `dismissed`, `snoozed` (until when) and `handled` (when a suggestion was last accepted). Every Accept, Not now, Dismiss and "Allow again" is one step: one Undo reverts it, Redo repeats it. Undo and Redo never replace a rule changed somewhere else since, and a Not now whose 7 days are over cannot be undone or redone; the page says so.
+
+After writing a rule the settings window increments `rules-revision`; after **Clear history** it increments `usage-cleared`, and the extension drops what it had not written yet.
+
 ## Configuration Files
 
 All live under `GLib.get_user_config_dir()` (typically `~/.config`):
@@ -142,6 +190,9 @@ All live under `GLib.get_user_config_dir()` (typically `~/.config`):
 | `dock-workspace-states/<name>.state` | Workspace rules with isolation off; the main screen also reads one when it has no rule of its own |
 | `dock-monitor-seen.json` | When each screen was last connected |
 | `dock-monitor-removed/<time>.json` | Copies of removed screen rules |
+| `dock-suggestion-wishes.json` | Optional, written by hand: `{"apps": {"<app id>": "hide"}}` |
+
+The usage log and the suggestion decisions are under `~/.local/state/adaptive-dock/` (see above).
 
 On the first start with isolation on, the old single-screen rules are copied to the main screen's entry. The old files are kept. When the settings window or the removal code finds a per-screen rule file that cannot be parsed, it renames it to `.corrupt` before writing a new one.
 
@@ -166,6 +217,8 @@ On the first start with isolation on, the old single-screen rules are copied to 
 | `osd-workspace-icon-style` | `s` | `'display'` | `'display'`, `'grid'`, `'multitasking'`, or `'wallpaper'` |
 | `monitor-default-states` | `s` | `'{}'` | JSON map of screen name to `show` or `hide` |
 | `rules-revision` | `i` | `0` | Counter the settings window increments after editing rule files |
+| `usage-logging` | `b` | `false` | Record app usage for suggestions |
+| `usage-cleared` | `i` | `0` | Counter the settings window increments after clearing the usage log |
 | `default-workspace-state` | `s` | `'show'` | Default when no rule applies |
 | `persist-app-shortcut-state` | `b` | `false` | Save app shortcut toggles to disk |
 | `persist-workspace-shortcut-state` | `b` | `false` | Save workspace shortcut toggles to disk |
@@ -174,7 +227,7 @@ On the first start with isolation on, the old single-screen rules are copied to 
 
 ## Cleanup on Disable & Uninstall
 
-`disable()` records the connected screens, removes the dock hooks and keybindings, disconnects signals, cancels file monitors and timers, clears all in-memory session maps, and resets OSD `translation_y` to `0`. It does **not** restore Dash to Dock / Ubuntu Dock GSettings keys.
+`disable()` ends and writes the usage log, records the connected screens, removes the dock hooks and keybindings, disconnects signals, cancels file monitors and timers, clears all in-memory session maps, and resets OSD `translation_y` to `0`. It does **not** restore Dash to Dock / Ubuntu Dock GSettings keys.
 
 `uninstall.sh` disables `adaptive-dock@harsh.patel` and removes `$HOME/.local/share/gnome-shell/extensions/adaptive-dock@harsh.patel`, leaving the rule files above and the GSettings values intact.
 
