@@ -1057,7 +1057,7 @@ export default class AdaptiveDock extends Extension {
     }
 
     _workspaceState(wsIndex) {
-        const name = this._getWorkspaceName(wsIndex);
+        const name = Store.sanitizeWsName(this._getWorkspaceName(wsIndex));
         return this._readText(GLib.build_filenamev([WS_DIR, `${name}.state`]));
     }
 

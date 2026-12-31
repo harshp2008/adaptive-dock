@@ -280,6 +280,19 @@ export default class AdTest extends Extension {
         ad._kb.set_boolean('persist-workspace-shortcut-state', false);
         await settle();
 
+        // A "/" cannot be in a file name; the rule is saved with "-" instead.
+        const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+        wm.set_strv('workspace-names', ['Code/Notes']);
+        await settle();
+        ad._sessionWorkspaceStates.clear(); // L7's shortcut presses outrank saved rules
+        this.legacyWsRule('Code-Notes', 'hide');
+        await this.apply();
+        await all('L10 a rule for a workspace with "/" in its name is found', false);
+        GLib.unlink(GLib.build_filenamev([CFG, 'dock-workspace-states', 'Code-Notes.state']));
+        wm.reset('workspace-names');
+        await this.apply();
+        await all('L10 both docks show again', true);
+
         // Turning isolation on and off again.
         ad._sessionAppStates.clear();
         ad._sessionWorkspaceStates.clear();
