@@ -448,7 +448,15 @@ export default class AdTest extends Extension {
             this.ad._perMonitorSessionWorkspaceStates.clear();
         };
         const settle = () => sleep(600);
-        const bump = key => this.ad._kb.set_int(key, this.ad._kb.get_int(key) + 1);
+        // Settings are changed from another process, as the settings window does:
+        // the extension must hear keys it has never read itself.
+        const external = (key, value) => {
+            const [, , , status] = GLib.spawn_sync(null, ['gsettings', '--schemadir', dir.get_child('schemas').get_path(),
+                'set', 'org.gnome.shell.extensions.adaptive-dock', key, `${value}`], null, GLib.SpawnFlags.SEARCH_PATH, null);
+            if (status !== 0) throw new Error(`gsettings set ${key} failed`);
+        };
+        let revision = 0;
+        const bump = key => external(key, ++revision);
 
         this.setOnlyPrimary(false);
         await sleep(500);
@@ -469,7 +477,7 @@ export default class AdTest extends Extension {
         this._check('U0 off by default: nothing is recorded', ad._kb.get_boolean('usage-logging') === false &&
             ad._usage === null && !GLib.file_test(Log.usageDir(stateDir), GLib.FileTest.EXISTS));
 
-        ad._kb.set_boolean('usage-logging', true);
+        external('usage-logging', true);
         await settle();
         this._check('U1 turning it on records what has focus', is(last(), 'focus', 'test.Chrome', k1, true, undefined), brief(last()));
         this.focus(movie);
@@ -550,7 +558,7 @@ export default class AdTest extends Extension {
         const after = events();
         this._check('U12 after Clear only what has focus now is there', after.length === 1 && after[0].ids[0] === 'test.Movie', `${after.length}`);
 
-        this.ad._kb.set_boolean('usage-logging', false);
+        external('usage-logging', false);
         await settle();
         const count = events().length;
         this.focus(chrome);
