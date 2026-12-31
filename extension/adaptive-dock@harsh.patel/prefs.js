@@ -6,6 +6,7 @@ import GLib from 'gi://GLib';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 import * as Store from './screenstore.js';
 import {Screens, buildDefaultsGroup, buildOldScreensGroup} from './prefs-screens.js';
+import {buildSuggestionsPage} from './prefs-suggestions.js';
 
 const CFG = GLib.get_user_config_dir();
 const WS_CHOICES = ['Default', 'Show dock', 'Hide dock'];
@@ -824,6 +825,8 @@ export default class Prefs extends ExtensionPreferences {
         };
         screens.onChange(onAppScreensChanged);
         const appIsolationId = settings.connect('changed::per-monitor-isolation', onAppScreensChanged);
+        // An accepted suggestion (or its undo) changes app rules from another page.
+        const appRulesId = settings.connect('changed::rules-revision', refreshAppRows);
 
         // Session Memory group
         const sessionGroup = new Adw.PreferencesGroup({
@@ -1329,7 +1332,8 @@ export default class Prefs extends ExtensionPreferences {
             try {
                 screens.destroy();
                 defaults.destroy();
-                for (const id of [wsListChangedId, appIsolationId, wsIsolationId]) settings.disconnect(id);
+                suggestions.destroy();
+                for (const id of [wsListChangedId, appIsolationId, appRulesId, wsIsolationId]) settings.disconnect(id);
                 wm.disconnect(wmNamesChangedId);
                 if (onlyPrimaryId) mutterSettings.disconnect(onlyPrimaryId);
             } catch (e) {
@@ -1339,5 +1343,9 @@ export default class Prefs extends ExtensionPreferences {
         });
 
         window.add(wsPage);
+
+        // ---- Suggestions page ----
+        const suggestions = buildSuggestionsPage(window, settings, screens);
+        window.add(suggestions.page);
     }
 }
