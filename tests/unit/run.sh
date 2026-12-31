@@ -1,5 +1,6 @@
 #!/bin/bash
 # Unit tests with plain gjs. All files go in a throwaway folder.
+# Usage: tests/unit/run.sh [test file name ...]   (no argument: all of them)
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SB="$(mktemp -d /tmp/w11c-sandbox.XXXXXX)" || exit 2
@@ -11,4 +12,11 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-gjs -m "$here/test.js" "$SB"
+files=("$@")
+[ ${#files[@]} -gt 0 ] || files=(test usagelog)
+rc=0
+for name in "${files[@]}"; do
+    echo "== $name"
+    gjs -m "$here/$name.js" "$SB" || rc=1
+done
+exit "$rc"
