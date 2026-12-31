@@ -4,7 +4,7 @@
 - **Branch read**: `feat/dock-geometry-redesign` @ 670d7fd (installed copy is identical, `diff -rq` clean)
 - **Setup**: GNOME Shell 46.0, Wayland, session `ubuntu:GNOME`. Monitors: `eDP-1` (laptop, primary) and `DVI-I-1` (UScreen Pro virtual screen on the tablet). Dash to Dock from `~/.local` (metadata version 9999).
 - **Method**: read-only. Source reading, `gsettings get`, `journalctl`. No code, settings or shell restarts.
-- **Status**: research done; no fix started. This file is untracked (not committed).
+- **Status**: research only. The fix in section 4 was built in [experiment 07](experiment-07-per-screen-dock.md), the suggestions in section 5 in [experiment 10](experiment-10-usage-suggestions.md).
 
 ## 1. Why hiding the dock on one screen hides it on the other
 

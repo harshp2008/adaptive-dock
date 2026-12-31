@@ -1,8 +1,8 @@
 # Adaptive Dock
 
-Adaptive Dock is a GNOME Shell extension (version 2) that automatically shows or hides your dock based on the focused application, active workspace, and keyboard toggles. It controls an existing [Dash to Dock](https://github.com/micheleg/dash-to-dock) or Ubuntu Dock installation. Each screen's dock is decided on its own, so hiding the dock for a film on one screen leaves the other alone.
+Adaptive Dock is a GNOME Shell extension (version 2) that automatically shows or hides your dock based on the focused application, active workspace, and keyboard toggles. It controls an existing [Dash to Dock](https://github.com/micheleg/dash-to-dock) or Ubuntu Dock installation. Each screen's dock is decided on its own, so hiding the dock for a film on one screen leaves the other alone. If you turn it on, it can also suggest app rules from the way you use the shortcut.
 
-Status: usable. Per-screen behaviour has automated tests in headless GNOME Shell 46 with two virtual screens. It is newer than the latest release (v1.0.2), so install from a local clone to get it.
+Status: usable. Per-screen behaviour and suggestions have automated tests in headless GNOME Shell 46 with two virtual screens. Both are newer than the latest release (v1.0.2), so install from a local clone to get them.
 
 ## What you need
 
@@ -24,7 +24,7 @@ cd Adaptive-Dock
 ./install.sh
 ```
 
-From GitHub without cloning (downloads the latest release, v1.0.2, which has no per-screen behaviour):
+From GitHub without cloning (downloads the latest release, v1.0.2, which has no per-screen behaviour and no suggestions):
 
 ```bash
 curl -sSL https://raw.githubusercontent.com/harshp2008/Adaptive-Dock/main/install.sh | bash
@@ -43,7 +43,7 @@ gnome-extensions prefs adaptive-dock@harsh.patel
 
 - `gnome-extensions enable adaptive-dock@harsh.patel` — Enable the extension.
 - `gnome-extensions disable adaptive-dock@harsh.patel` — Disable the extension, clear session memory, and reset the OSD vertical offset.
-- `gnome-extensions prefs adaptive-dock@harsh.patel` — Open preferences (`General`, `Apps`, and `Workspaces` pages).
+- `gnome-extensions prefs adaptive-dock@harsh.patel` — Open preferences (`General`, `Apps`, `Workspaces`, and `Suggestions` pages).
 - `Shift+Super+D` (`toggle-dock`) — Toggle the dock for the focused app or window, on the focused screen (toggles the workspace baseline if no app window is focused; ignored on `Bypass` apps).
 - `Shift+Super+W` (`toggle-workspace-dock`) — Toggle the focused screen's workspace baseline and clear the active app/window session override.
 - `./install.sh` (or `make install`) — Install from local source, create `~/.config/dock-workspace-states`, and compile GSettings schemas.
@@ -73,19 +73,37 @@ Rules are saved under the connector name for built-in panels (`eDP-1`) and under
 
 Turn isolation off to use one set of rules and one dock state for all screens.
 
+## Suggestions
+
+Off until you turn on **Record app usage** on the `Suggestions` page.
+
+- **What is recorded**: which app had focus, on which screen, whether its dock was shown, any app rule in force, each press of `Shift+Super+D`, and the times. No window titles and no workspace names. It stays in `~/.local/state/adaptive-dock/usage/` on this computer, readable only by you, and days older than 14 are removed.
+- **When a rule is suggested**: you used the shortcut on that app 5 times or more, on 3 different days or more, at least 70% of them the same way, and the current rule does something else. Presses within 15 seconds of each other count once, or not at all if you ended where you began. Each screen is judged on its own.
+- **What you can do**: **Accept** sets the rule, **Not now** asks again in 7 days, **Dismiss** never suggests it again. **Undo** and **Redo** work while the settings window is open. Nothing changes until you accept.
+- The page also lists what was recorded per app, and **Clear history** deletes it.
+
+You can list rules you already know you want in `~/.config/dock-suggestion-wishes.json`. They are offered on the same page until you accept or dismiss them:
+
+```json
+{"apps": {"org.gnome.Totem": "hide"}}
+```
+
+With **Persist App Shortcut Toggles** on, each press already sets the rule, so presses lead to no suggestions.
+
 ## Undo / uninstall
 
 ```bash
 ./uninstall.sh
 ```
 
-What you should see: `Adaptive Dock removed. Configuration in ~/.config/dock-app-states.json and ~/.config/dock-workspace-states/ was left in place.` The per-screen files listed below are left in place too.
+What you should see: `Adaptive Dock removed. Configuration in ~/.config/dock-app-states.json and ~/.config/dock-workspace-states/ was left in place.` The per-screen files and the usage history listed below are left in place too.
 
-To also remove all saved rules:
+To also remove all saved rules and recorded usage:
 
 ```bash
 rm -rf ~/.config/dock-app-states.json ~/.config/dock-workspace-states \
-       ~/.config/dock-monitor-app-states.json ~/.config/dock-monitor-seen.json ~/.config/dock-monitor-removed
+       ~/.config/dock-monitor-app-states.json ~/.config/dock-monitor-seen.json ~/.config/dock-monitor-removed \
+       ~/.config/dock-suggestion-wishes.json ~/.local/state/adaptive-dock
 ```
 
 Disabling or uninstalling does **not** restore Dash to Dock / Ubuntu Dock keys (`dock-fixed`, `intellihide`, and `autohide` or `require-pressure-to-show` if you changed them in Adaptive Dock) or clear Adaptive Dock's GSettings keys under `org.gnome.shell.extensions.adaptive-dock`. Adjust your dock settings in Dash to Dock / Ubuntu Dock preferences if you want your previous behaviour back.
@@ -95,6 +113,7 @@ Disabling or uninstalling does **not** restore Dash to Dock / Ubuntu Dock keys (
 - **Extension does nothing / log shows `Dash to Dock / Ubuntu Dock not found`**: Install and enable Dash to Dock or Ubuntu Dock, reload GNOME Shell, and re-enable Adaptive Dock.
 - **Both Dash to Dock and Ubuntu Dock are enabled**: Open preferences; the `General` tab banner provides a **Disable Ubuntu Dock** button.
 - **The dock hides or shows on every screen at once**: Check that **Per-Monitor Isolation** is on. If it is, Adaptive Dock could not reach the individual docks; look for `global dock setting` in `journalctl --user -b | grep 'Adaptive Dock'`.
+- **No suggestions appear**: Check **Record app usage** on the `Suggestions` page. A suggestion needs 5 presses of `Shift+Super+D` on one app, on 3 different days, in the last 14.
 - **A screen lost its rules**: Rules are saved per screen, and two identical screens are told apart by serial number. Check **Screens not connected** on the `General` page.
 - **Dock stays auto-hidden after disabling or uninstalling**: Reset `dock-fixed` and `intellihide` in Dash to Dock / Ubuntu Dock settings.
 - **Hand-edited workspace rules do not apply right away**: The extension watches the two app-rule files, not `~/.config/dock-workspace-states/`; switch focus or workspace to apply an edited `.state` file. Changes made in the settings window apply at once.
@@ -109,13 +128,15 @@ Each screen is decided separately, in this order: **Bypass** (leave that dock as
 
 With **Per-Monitor Isolation** off, one decision drives all docks through the global `intellihide` setting.
 
+Suggestions never act by themselves: an accepted suggestion is an ordinary saved app rule.
+
 See [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) for the full order, GSettings keys, file formats and preferences behaviour.
 
 ## Tests
 
 ```bash
-tests/unit/run.sh        # rule files and old-screen records (needs gjs only)
-tests/sandbox/run.sh     # the extension in headless GNOME Shell: two screens, upgrading, isolation off, no screen, opening preferences
+tests/unit/run.sh        # rule files, old-screen records, usage log, suggestions (needs gjs only)
+tests/sandbox/run.sh     # the extension in headless GNOME Shell: two screens, upgrading, isolation off, no screen, usage log, opening preferences
 tests/sandbox/prefs.sh   # clicks through the settings window with two virtual screens
 ```
 
@@ -124,6 +145,7 @@ The sandbox tests run a private GNOME Shell with its own settings and config fol
 ## What is tested and not
 
 - **Tested:** GNOME Shell 46.0 on Wayland with Dash to Dock, in headless sessions with virtual monitors.
+- **Tested with made-up logs only:** suggestions. The thresholds have not been tried against weeks of real use.
 - **Tried by hand:** a laptop with a tablet as a second screen over USB ([experiment 07](docs/05-experiments/experiment-07-per-screen-dock.md)).
 - **Declared, not verified:** GNOME Shell 47 to 50, X11, Ubuntu Dock.
 - **Not verified:** the helper scripts in `scripts/` and the prototypes in `legacy/`.
