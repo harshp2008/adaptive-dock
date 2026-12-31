@@ -7,6 +7,8 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {DockBridge} from './perscreen.js';
 import {stableMonitorKey} from './monitorkey.js';
+import * as Store from './screenstore.js';
+import * as Records from './screenrecords.js';
 
 // Legacy / global persistence paths
 const APP_STATES = GLib.build_filenamev([GLib.get_user_config_dir(), 'dock-app-states.json']);
@@ -59,6 +61,7 @@ export default class AdaptiveDock extends Extension {
         this._monitorRetryCount = 0;
         this._applyIdleId = null;
         this._dockRebuildId = null;
+        this._connectedNames = new Set();
         this._dockBridge = new DockBridge();
         try {
             this._mutterSettings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
@@ -142,6 +145,12 @@ export default class AdaptiveDock extends Extension {
         this._wmNamesId = this._wm.connect('changed::workspace-names', () => this._syncWorkspaces());
         this._spaceBarSettingId = this._kb.connect('changed::integrate-space-bar', () => this._updateSpaceBarIntegration());
         this._monDefaultsId = this._kb.connect('changed::monitor-default-states', () => this._apply(true));
+        // Bumped by the settings window after it edits rule files.
+        this._rulesRevisionId = this._kb.connect('changed::rules-revision', () => {
+            this._loadAppStates();
+            this._loadMonitorAppStates();
+            this._apply(true);
+        });
 
         // Per-screen re-checks: a window moving to another screen, or the stacking
         // order changing on a screen that does not hold focus.
@@ -170,6 +179,7 @@ export default class AdaptiveDock extends Extension {
     }
 
     disable() {
+        this._noteScreensSeen(this._connectedNames);
         this._cleanSpaceBarIntegration();
 
         if (this._origShowOsdWindow && Main.osdWindowManager) {
@@ -224,6 +234,8 @@ export default class AdaptiveDock extends Extension {
             if (this._addWsId) this._kb.disconnect(this._addWsId);
             if (this._monDefaultsId) this._kb.disconnect(this._monDefaultsId);
             this._monDefaultsId = null;
+            if (this._rulesRevisionId) this._kb.disconnect(this._rulesRevisionId);
+            this._rulesRevisionId = null;
             this._kb = null;
         }
         if (this._focusId) global.display.disconnect(this._focusId);
@@ -389,7 +401,24 @@ export default class AdaptiveDock extends Extension {
         });
     }
 
+    _hasScreens() {
+        return (Main.layoutManager?.monitors?.length ?? 0) > 0;
+    }
+
+    // Remember when screens were last connected, for the settings window's list
+    // of old screen records. names holds connector names and storage keys.
+    _noteScreensSeen(names) {
+        if (!this._kb || !names || names.size === 0) return;
+        try {
+            Records.markSeen(GLib.get_user_config_dir(), names,
+                this._kb.get_string('monitor-default-states'), Math.floor(Date.now() / 1000));
+        } catch (e) {
+            console.warn(`Adaptive Dock: could not record connected screens: ${e.message}`);
+        }
+    }
+
     _onMonitorsChanged() {
+        this._monitorRetryCount = 0;
         // Session overrides are no longer pruned on unplug: UScreen reconnects many
         // times in a row and the overrides should survive a short drop (exp 07, D4).
         this._updateMonitorsCache((ok) => {
@@ -424,7 +453,19 @@ export default class AdaptiveDock extends Extension {
         }
     }
 
-    _parseDisplayConfig(logicalMonitors) {
+    // Returns false when there is no screen to name (headless, or every output
+    // off); nothing is then resolved, migrated or saved.
+    _parseDisplayConfig(logicalMonitors, monitors) {
+        // Screens that were here until now count as seen until now.
+        const names = Records.connectedNames(monitors, logicalMonitors);
+        this._noteScreensSeen(new Set([...(this._connectedNames ?? []), ...names]));
+        this._connectedNames = names;
+        if (logicalMonitors.length === 0) {
+            this._monitorsResolved = false;
+            console.log('Adaptive Dock: no screens connected');
+            return false;
+        }
+
         const connToIdx = new Map();
         const idxToConn = new Map();
         const active = new Set();
@@ -479,6 +520,7 @@ export default class AdaptiveDock extends Extension {
         this._monitorsResolved = true;
         this._migrateConnectorKeys(keyMap);
         console.log(`Adaptive Dock: _updateMonitorsCache resolved primary=${primaryConn}, screens: ${[...keyMap].map(([c, k]) => (c === k ? c : `${c}=${k}`)).join(', ')}`);
+        return true;
     }
 
     // Storage key for a screen; see monitorkey.js (shared with prefs.js).
@@ -494,8 +536,10 @@ export default class AdaptiveDock extends Extension {
             let changed = false;
             this._loadMonitorAppStates();
             const doc = this._monitorAppStates;
+            const seen = Records.loadSeen(GLib.get_user_config_dir());
             for (const [hw, key] of keyMap) {
-                if (hw === key) continue;
+                // Rules the user removed must not come back from the old name.
+                if (hw === key || seen.screens[key]?.removedAt) continue;
                 const old = doc.monitors?.[hw];
                 if (old && Object.keys(old).length > 0 && !doc.monitors[key]) {
                     doc.monitors[key] = {...old};
@@ -521,10 +565,7 @@ export default class AdaptiveDock extends Extension {
                     }
                 }
             }
-            if (changed) {
-                GLib.mkdir_with_parents(GLib.get_user_config_dir(), 0o755);
-                GLib.file_set_contents(MONITOR_APP_STATES, JSON.stringify(doc, null, 2));
-            }
+            if (changed) Store.saveMonitorDoc(GLib.get_user_config_dir(), doc);
         } catch (e) {
             console.warn(`Adaptive Dock: connector key migration failed: ${e.message}`);
         }
@@ -545,8 +586,8 @@ export default class AdaptiveDock extends Extension {
                     1000,
                     null
                 );
-                const [_serial, _monitors, logicalMonitors] = res.recursiveUnpack();
-                this._parseDisplayConfig(logicalMonitors);
+                const [_serial, monitors, logicalMonitors] = res.recursiveUnpack();
+                this._parseDisplayConfig(logicalMonitors, monitors);
             } else {
                 bus.call(
                     'org.gnome.Mutter.DisplayConfig',
@@ -561,9 +602,8 @@ export default class AdaptiveDock extends Extension {
                     (conn, res) => {
                         try {
                             const reply = conn.call_finish(res);
-                            const [_serial, _monitors, logicalMonitors] = reply.recursiveUnpack();
-                            this._parseDisplayConfig(logicalMonitors);
-                            callback?.(true);
+                            const [_serial, monitors, logicalMonitors] = reply.recursiveUnpack();
+                            callback?.(this._parseDisplayConfig(logicalMonitors, monitors));
                         } catch (e) {
                             console.warn(`Adaptive Dock: async _updateMonitorsCache failed: ${e.message}`);
                             this._fallbackMonitorsCache();
@@ -729,8 +769,7 @@ export default class AdaptiveDock extends Extension {
             }
             cur.monitors[connector] = monitorDict;
 
-            GLib.mkdir_with_parents(GLib.get_user_config_dir(), 0o755);
-            GLib.file_set_contents(MONITOR_APP_STATES, JSON.stringify(cur, null, 2));
+            Store.saveMonitorDoc(GLib.get_user_config_dir(), cur);
             this._monitorAppStates = cur;
         } catch (e) {
             console.warn(`Adaptive Dock: Failed to persist per-monitor app state: ${e.message}`);
@@ -1238,7 +1277,7 @@ export default class AdaptiveDock extends Extension {
     }
 
     _toggleApp() {
-        if (!this._settings) return;
+        if (!this._settings || !this._hasScreens()) return;
         if (this._deferTimeoutId) {
             GLib.source_remove(this._deferTimeoutId);
             this._deferTimeoutId = null;
@@ -1348,7 +1387,7 @@ export default class AdaptiveDock extends Extension {
     }
 
     _toggleWorkspace() {
-        if (!this._settings || !global.workspace_manager) return;
+        if (!this._settings || !global.workspace_manager || !this._hasScreens()) return;
         if (this._deferTimeoutId) {
             GLib.source_remove(this._deferTimeoutId);
             this._deferTimeoutId = null;
@@ -1470,6 +1509,8 @@ export default class AdaptiveDock extends Extension {
             this._deferTimeoutId = null;
         }
 
+        if (!this._hasScreens()) return;
+
         const win = this._getFocusAppWindow();
 
         // If no window is focused and this is not a force-evaluation,
@@ -1570,7 +1611,7 @@ export default class AdaptiveDock extends Extension {
         // Every screen is decided on its own (exp 07). The focused screen follows
         // the focused window; other screens follow their own top window.
         // -------------------------------------------------------------
-        const nMonitors = Math.max(1, Main.layoutManager?.monitors?.length || 1);
+        const nMonitors = Main.layoutManager.monitors.length;
         const focused = this.getFocusedMonitor();
         const focusIdx = (win && typeof win.get_monitor === 'function') ? win.get_monitor() : -1;
         const plan = [];

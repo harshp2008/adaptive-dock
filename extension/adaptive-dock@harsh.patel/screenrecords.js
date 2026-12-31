@@ -61,8 +61,9 @@ export function markSeen(configDir, connected, defaultsText, now) {
         }
     }
     for (const key of recordKeys(configDir, defaultsText)) {
-        if (!seen.screens[key]) {
-            seen.screens[key] = {firstNoticed: now};
+        const e = seen.screens[key];
+        if (e?.lastSeen === undefined && e?.firstNoticed === undefined) {
+            seen.screens[key] = {...e, firstNoticed: now};
             changed = true;
         }
     }
@@ -142,7 +143,9 @@ export function removeRecords(configDir, keys, defaultsText, now) {
             Store.deleteFile(dir);
         }
         delete defaults[key];
-        delete seen.screens[key];
+        // Stays behind so the extension does not copy rules back from an old
+        // connector name (see _migrateConnectorKeys).
+        seen.screens[key] = {removedAt: now};
     }
     if (docChanged && !corrupt) Store.saveMonitorDoc(configDir, doc);
     saveSeen(configDir, seen);
@@ -181,7 +184,8 @@ export function restoreRecords(configDir, archive, defaultsText) {
             if (!(key in defaults)) defaults[key] = rec.default;
             else if (defaults[key] !== rec.default) skipped.push(`${key}: default`);
         }
-        if (rec.seen !== null) seen.screens[key] = {...rec.seen, ...(seen.screens[key] ?? {})};
+        const {removedAt: _removed, ...since} = seen.screens[key] ?? {};
+        seen.screens[key] = {...(rec.seen ?? {}), ...since};
     }
 
     if (docChanged) Store.saveMonitorDoc(configDir, doc);
