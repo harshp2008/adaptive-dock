@@ -1,37 +1,34 @@
 #!/bin/bash
-# Runs Adaptive Dock in a headless gnome-shell with two virtual monitors and
-# its own D-Bus, dconf, config and runtime folders under /tmp/adsandbox.
-# Your real session, settings and rule files are not touched; the script checks
-# that your real dconf database did not change.
+# Runs Adaptive Dock in a headless gnome-shell inside a throwaway sandbox (see
+# lib.sh) and prints the checks made by the test driver extension.
 #
-# Usage: tests/sandbox/run.sh            (results in /tmp/adsandbox/state/adtest/results.json)
+# Usage: tests/sandbox/run.sh [scenario ...]
+#   two     two virtual monitors, per-screen behaviour (experiment 07)
+# With no argument every scenario runs, one after the other.
+#
+# KEEP=1        keep the sandbox folders
+# AD_OUT=dir    copy results and shell logs there
+# DTD_DUMP=f    dconf dump to load for Dash to Dock (optional)
+# AD_DUMP=f     dconf dump to load for Adaptive Dock (optional)
 set -u
-REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-SB=/tmp/adsandbox
-REAL_DCONF="$HOME/.config/dconf/user"
-REAL_CFG_SUM=$(cat "$HOME/.config/dock-monitor-app-states.json" "$HOME/.config/dock-app-states.json" 2>/dev/null | sha256sum)
-REAL_DCONF_SUM=$(sha256sum "$REAL_DCONF" 2>/dev/null)
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-rm -rf "$SB"
-mkdir -p "$SB"/data/gnome-shell/extensions "$SB"/config "$SB"/cache "$SB"/state "$SB"/runtime
-chmod 700 "$SB/runtime"
+BACKUP="$REAL_HOME/.local/share/adaptive-dock-backups/2026-12-19-pre-per-screen"
+DTD_DUMP="${DTD_DUMP:-$BACKUP/dash-to-dock.dconf}"
+AD_DUMP="${AD_DUMP:-$BACKUP/adaptive-dock.dconf}"
 
-EXT="$SB/data/gnome-shell/extensions"
-cp -a "$HOME/.local/share/gnome-shell/extensions/dash-to-dock@micxgx.gmail.com" "$EXT/"
-cp -a "$REPO/extension/adaptive-dock@harsh.patel" "$EXT/"
-glib-compile-schemas "$EXT/adaptive-dock@harsh.patel/schemas"
-cp -a "$REPO/tests/sandbox/adaptive-dock-test@harsh.patel" "$EXT/"
+run_scenario() {
+    local scenario="$1" monitors
+    case "$scenario" in
+        two)  monitors="--virtual-monitor 1920x1080 --virtual-monitor 1280x800" ;;
+        *) echo "unknown scenario: $scenario" >&2; return 2 ;;
+    esac
 
-DTD_DUMP="${DTD_DUMP:-$HOME/.local/share/adaptive-dock-backups/2026-12-19-pre-per-screen/dash-to-dock.dconf}"
-AD_DUMP="${AD_DUMP:-$HOME/.local/share/adaptive-dock-backups/2026-12-19-pre-per-screen/adaptive-dock.dconf}"
+    sandbox_new
+    cp -a "$REPO/tests/sandbox/adaptive-dock-test@harsh.patel" "$SB/data/gnome-shell/extensions/"
 
-env -i HOME="$HOME" USER="$USER" PATH="$PATH" LANG="${LANG:-C.UTF-8}" \
-    XDG_DATA_HOME="$SB/data" XDG_CONFIG_HOME="$SB/config" XDG_CACHE_HOME="$SB/cache" \
-    XDG_STATE_HOME="$SB/state" XDG_RUNTIME_DIR="$SB/runtime" \
-    XDG_DATA_DIRS="/usr/local/share:/usr/share" \
-    ADTEST_WIN_JS="$REPO/tests/sandbox/win.js" \
-    SB="$SB" DTD_DUMP="$DTD_DUMP" AD_DUMP="$AD_DUMP" \
-    dbus-run-session -- bash -c '
+    sandbox_run ADTEST_WIN_JS="$REPO/tests/sandbox/win.js" ADTEST_SCENARIO="$scenario" \
+        DTD_DUMP="$DTD_DUMP" AD_DUMP="$AD_DUMP" MONITORS="$monitors" -- bash -c '
         set -u
         [ -f "$DTD_DUMP" ] && dconf load /org/gnome/shell/extensions/dash-to-dock/ < "$DTD_DUMP"
         [ -f "$AD_DUMP" ] && dconf load /org/gnome/shell/extensions/adaptive-dock/ < "$AD_DUMP"
@@ -40,8 +37,8 @@ env -i HOME="$HOME" USER="$USER" PATH="$PATH" LANG="${LANG:-C.UTF-8}" \
         dconf write /org/gnome/shell/welcome-dialog-last-shown-version "\"999\""
         dconf write /org/gnome/mutter/dynamic-workspaces false
         dconf write /org/gnome/desktop/wm/preferences/num-workspaces 4
-        echo "sandbox dconf db: $(ls "$XDG_CONFIG_HOME/dconf/")"
-        gnome-shell --headless --wayland --no-x11 --virtual-monitor 1920x1080 --virtual-monitor 1280x800 > "$SB/shell.log" 2>&1 &
+        # shellcheck disable=SC2086
+        gnome-shell --headless --wayland --no-x11 $MONITORS > "$SB/shell.log" 2>&1 &
         SHELL_PID=$!
         R="$SB/state/adtest/results.json"
         for i in $(seq 1 240); do
@@ -50,23 +47,50 @@ env -i HOME="$HOME" USER="$USER" PATH="$PATH" LANG="${LANG:-C.UTF-8}" \
             kill -0 $SHELL_PID 2>/dev/null || { echo "shell exited early"; break; }
         done
         kill $SHELL_PID 2>/dev/null; sleep 2; kill -9 $SHELL_PID 2>/dev/null
-        pkill -f "win.js test\." 2>/dev/null
         true
     ' > "$SB/session.log" 2>&1
 
-echo "real dconf unchanged: $([ "$(sha256sum "$REAL_DCONF" 2>/dev/null)" = "$REAL_DCONF_SUM" ] && echo yes || echo NO)"
-echo "real rule files unchanged: $([ "$(cat "$HOME/.config/dock-monitor-app-states.json" "$HOME/.config/dock-app-states.json" 2>/dev/null | sha256sum)" = "$REAL_CFG_SUM" ] && echo yes || echo NO)"
-R="$SB/state/adtest/results.json"
-if [ -f "$R" ]; then
-    python3 -c "
-import json,sys
-d=json.load(open('$R'))
-p=sum(r['ok'] for r in d['results']); n=len(d['results'])
-for r in d['results']: print(('PASS ' if r['ok'] else 'FAIL ')+r['name']+(' '+r['detail'] if r['detail'] and not r['ok'] else ''))
-print(f'{p}/{n} passed, done={d[\"done\"]}')
-for l in d['log']:
-    if not l.startswith(('PASS','FAIL')): print('  log:', l[:300])
-"
-else
-    echo "no results; last shell log lines:"; tail -40 "$SB/shell.log"
-fi
+    local R="$SB/state/adtest/results.json" rc=1
+    echo "== scenario: $scenario"
+    if [ -f "$R" ]; then
+        python3 -I - "$R" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+p = sum(r['ok'] for r in d['results'])
+n = len(d['results'])
+for r in d['results']:
+    print(('PASS ' if r['ok'] else 'FAIL ') + r['name'] + (' ' + r['detail'] if r['detail'] and not r['ok'] else ''))
+print(f'{p}/{n} passed, done={d["done"]}')
+for line in d['log']:
+    if not line.startswith(('PASS', 'FAIL')):
+        print('  log:', line[:300])
+sys.exit(0 if d['done'] and n > 0 and p == n else 1)
+PY
+        rc=$?
+    else
+        echo "no results; last shell log lines:"
+        tail -40 "$SB/shell.log"
+    fi
+    echo "Adaptive Dock errors in the shell log: $(grep -cE 'JS ERROR.*[Aa]daptive|adaptive-dock@harsh\.patel.*(Error|TypeError)' "$SB/shell.log")"
+    if [ -n "${AD_OUT:-}" ]; then
+        mkdir -p "$AD_OUT"
+        cp "$R" "$AD_OUT/$scenario-results.json" 2>/dev/null
+        cp "$SB/shell.log" "$AD_OUT/$scenario-shell.log" 2>/dev/null
+    fi
+    sandbox_cleanup
+    SB=""
+    return $rc
+}
+
+SCENARIOS=("$@")
+[ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(two)
+
+STATE_BEFORE="$(real_state_sum)"
+DCONF_BEFORE="$(real_dconf_sum)"
+RC=0
+for s in "${SCENARIOS[@]}"; do
+    run_scenario "$s" || RC=1
+done
+echo "real dconf unchanged: $([ "$(real_dconf_sum)" = "$DCONF_BEFORE" ] && echo yes || echo 'NO (your live session also writes this file)')"
+echo "real rule files unchanged: $([ "$(real_state_sum)" = "$STATE_BEFORE" ] && echo yes || echo NO)"
+exit $RC
