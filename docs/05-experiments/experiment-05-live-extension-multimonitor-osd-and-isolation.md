@@ -60,9 +60,9 @@ ADAPTIVE DOCK MULTI-MONITOR ISOLATION VERIFICATION
 
 --- TEST 2: Migration of Legacy State to Per-Monitor Schema ---
   Legacy dock-app-states.json has 12 app rules.
-[PASS] Migrated legacy app states into /home/harsh/.config/dock-monitor-app-states.json under key "eDP-1".
+[PASS] Migrated legacy app states into ~/.config/dock-monitor-app-states.json under key "eDP-1".
 [PASS] dock-monitor-app-states.json version: 1, monitors: [eDP-1]
-[PASS] Migrated 7 legacy workspace files into "/home/harsh/.config/dock-workspace-states/eDP-1/". Legacy files preserved for rollback.
+[PASS] Migrated 7 legacy workspace files into "~/.config/dock-workspace-states/eDP-1/". Legacy files preserved for rollback.
 
 --- TEST 3: Independent Per-Monitor State Read & Write ---
   Monitor 1 (eDP-1) rule for Terminal: "hide"

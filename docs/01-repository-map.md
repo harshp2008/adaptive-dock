@@ -2,7 +2,7 @@
 
 ## 1. Overview and Target Version Range
 
-- **Repository Path**: `~/Documents/GITHUB PROJECTS/adaptive-dock`
+- **Repository Path**: the repository root
 - **Target GNOME Shell Versions** (from `metadata.json` line 6):
   ```json
   "shell-version": ["46", "47", "48", "49", "50"]
