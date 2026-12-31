@@ -73,14 +73,14 @@ Each file is stored at:
 **Directory Tree Example**:
 ```text
 ~/.config/dock-workspace-states/
-├── General.state                      <-- Legacy / Global fallback
-├── College Admission.state            <-- Legacy / Global fallback
+├── Code.state                         <-- Legacy / Global fallback
+├── Writing Room.state                 <-- Legacy / Global fallback
 ├── eDP-1/
-│   ├── General.state                  <-- eDP-1 baseline: "false"
-│   └── College Admission.state        <-- eDP-1 baseline: "true"
+│   ├── Code.state                     <-- eDP-1 baseline: "false"
+│   └── Writing Room.state             <-- eDP-1 baseline: "true"
 └── DVI-I-2/
-    ├── General.state                  <-- DVI-I-2 baseline: "true"
-    └── College Admission.state        <-- DVI-I-2 baseline: "false"
+    ├── Code.state                     <-- DVI-I-2 baseline: "true"
+    └── Writing Room.state             <-- DVI-I-2 baseline: "false"
 ```
 
 **File Contents**:
