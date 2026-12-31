@@ -6,6 +6,7 @@
 #   two     two virtual monitors, per-screen behaviour (experiment 07)
 #   legacy  two virtual monitors with per-monitor isolation off
 #   zero    no monitor at all
+#   open    GNOME opens the settings window itself
 # With no argument every scenario runs, one after the other.
 #
 # KEEP=1        keep the sandbox folders
@@ -24,6 +25,7 @@ run_scenario() {
     case "$scenario" in
         two|legacy)  monitors="--virtual-monitor 1920x1080 --virtual-monitor 1280x800" ;;
         zero) monitors="" ;;
+        open) monitors="--virtual-monitor 1920x1080 --virtual-monitor 1280x800" ;;
         *) echo "unknown scenario: $scenario" >&2; return 2 ;;
     esac
 
@@ -47,6 +49,8 @@ run_scenario() {
         dconf write /org/gnome/shell/welcome-dialog-last-shown-version "\"999\""
         dconf write /org/gnome/mutter/dynamic-workspaces false
         dconf write /org/gnome/desktop/wm/preferences/num-workspaces 4
+        # The Extensions service that shows the settings window is started by D-Bus.
+        dbus-update-activation-environment WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland
         # shellcheck disable=SC2086
         gnome-shell --headless --wayland --no-x11 $MONITORS > "$SB/shell.log" 2>&1 &
         SHELL_PID=$!
@@ -84,7 +88,9 @@ PY
     local errors
     errors="$(grep -A12 'JS ERROR' "$SB/shell.log" | grep -c 'extensions/adaptive-dock@harsh\.patel/')"
     errors=$((errors + $(grep -cE 'Adaptive Dock: .*(failed|could not|error)' "$SB/shell.log")))
-    echo "Adaptive Dock errors in the shell log: $errors"
+    # The settings window logs to the D-Bus session, not to the shell.
+    errors=$((errors + $(grep -A12 'JS ERROR' "$SB/session.log" | grep -c 'extensions/adaptive-dock@harsh\.patel/')))
+    echo "Adaptive Dock errors logged: $errors"
     [ "$errors" -eq 0 ] || rc=1
     if [ -n "${AD_OUT:-}" ]; then
         mkdir -p "$AD_OUT"
@@ -97,7 +103,7 @@ PY
 }
 
 SCENARIOS=("$@")
-[ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(two legacy zero)
+[ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(two legacy zero open)
 
 STATE_BEFORE="$(real_state_sum)"
 DCONF_BEFORE="$(real_dconf_sum)"

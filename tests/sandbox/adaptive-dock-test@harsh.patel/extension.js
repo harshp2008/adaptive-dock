@@ -1,7 +1,7 @@
 // Sandbox-only test driver for Adaptive Dock (experiments 07 and 09).
 // Runs inside a headless gnome-shell, drives real Wayland test windows, and
 // writes results to $XDG_STATE_HOME/adtest/results.json. ADTEST_SCENARIO picks
-// the run: two (default), legacy or zero; see tests/sandbox/run.sh.
+// the run: two (default), legacy, zero or open; see tests/sandbox/run.sh.
 // Never install this into a real session.
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import GLib from 'gi://GLib';
@@ -29,7 +29,12 @@ export default class AdTest extends Extension {
         this._results = [];
         this._log = [];
         const scenario = GLib.getenv('ADTEST_SCENARIO') ?? 'two';
-        const run = {two: () => this._run(), legacy: () => this._runLegacy(), zero: () => this._runZero()}[scenario];
+        const run = {
+            two: () => this._run(),
+            legacy: () => this._runLegacy(),
+            zero: () => this._runZero(),
+            open: () => this._runOpen(),
+        }[scenario];
         run().catch(e => {
             this._check(`no exception in scenario ${scenario}`, false, e.message);
             this._note(`FATAL ${e.message}\n${e.stack}`);
@@ -346,6 +351,18 @@ export default class AdTest extends Extension {
         await sleep(2500);
         this._check('Z5 disable and enable again works', !!this.ad?._kb && this.ad._monitorsResolved === false);
         this._check('Z5 still nothing made up or changed', noInvented().length === 0 && untouched() && !this.exists('dock-monitor-app-states.json'));
+        this._note('END');
+    }
+
+    // Open the settings window the way GNOME does, in its Extensions service.
+    async _runOpen() {
+        await sleep(5000);
+        Main.extensionManager.openExtensionPrefs('adaptive-dock@harsh.patel', '', {});
+        const find = () => global.display.list_all_windows().find(w => w.get_title() === 'Adaptive Dock');
+        for (let t = 0; t < 150 && !find(); t++) await sleep(200);
+        this._check('O1 GNOME opens the settings window', !!find());
+        await sleep(4000);
+        this._check('O2 the window is still open a few seconds later', !!find());
         this._note('END');
     }
 
