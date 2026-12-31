@@ -1,7 +1,7 @@
 # Experiment 07: Hide and show the dock per screen (fix run)
 
 - **Date**: 2026-12-19, 00:30 to 01:10 IST
-- **Branch**: `fix/per-screen-dock`, commit `3170c99` (code + sandbox), on top of `a970967` (exp 06 docs). Not pushed.
+- **Branch**: `fix/per-screen-dock`, commit `3170c99` (code + sandbox), on top of `a970967` (exp 06 docs). Pushed to origin afterwards (tip `94a5a6f`); not merged into `main` as of 2026-12-31 ([merge review](../merge-review-per-screen-dock.md)).
 - **Revert point**: tag `pre-per-screen-dock` at `670d7fd`
 - **Setup**: GNOME Shell 46.0, Wayland, `ubuntu:GNOME`. Laptop `eDP-1` (AUO 0x6db2), UScreen tablet `DVI-I-1` (USC / UScreen / 0x00000001). Dash to Dock from `~/.local` (version 9999), `multi-monitor=true`.
 - **Your picks**: both screens switch workspace together; tablet default is show.
@@ -89,7 +89,7 @@ Not tested: the legacy path with per-monitor isolation off (your setting is on),
 
 **To do**
 - Check on the real tablet after the next login (journal lines start with `Adaptive Dock:`; look for "per-screen dock bridge connected").
-- Settings window: per-screen default control, and an `All workspaces` row for the tablet in laptop-only mode.
+- ~~Settings window: per-screen default control, and an `All workspaces` row for the tablet in laptop-only mode.~~ Done in [experiment 09](experiment-09-per-screen-settings.md), which also tests the path with isolation off and the settings window.
 - Usage-based hide/show suggestions (design in exp 06).
 - Native GNOME patching stays on the backlog (outside this repo).
 
