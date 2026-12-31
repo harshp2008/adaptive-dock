@@ -7,6 +7,7 @@
 #   upgrade two virtual monitors, first start over single-screen rule files
 #   legacy  two virtual monitors with per-monitor isolation off
 #   zero    no monitor at all
+#   usage   two virtual monitors, the usage log and suggestions (experiment 10)
 #   open    GNOME opens the settings window itself
 # With no argument every scenario runs, one after the other.
 #
@@ -24,7 +25,7 @@ AD_DUMP="${AD_DUMP:-$BACKUP/adaptive-dock.dconf}"
 run_scenario() {
     local scenario="$1" monitors
     case "$scenario" in
-        two|upgrade|legacy)  monitors="--virtual-monitor 1920x1080 --virtual-monitor 1280x800" ;;
+        two|upgrade|legacy|usage)  monitors="--virtual-monitor 1920x1080 --virtual-monitor 1280x800" ;;
         zero) monitors="" ;;
         open) monitors="--virtual-monitor 1920x1080 --virtual-monitor 1280x800" ;;
         *) echo "unknown scenario: $scenario" >&2; return 2 ;;
@@ -109,7 +110,7 @@ PY
 }
 
 SCENARIOS=("$@")
-[ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(two upgrade legacy zero open)
+[ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(two upgrade legacy zero usage open)
 
 STATE_BEFORE="$(real_state_sum)"
 DCONF_BEFORE="$(real_dconf_sum)"
