@@ -4,185 +4,19 @@ import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
-import {stableMonitorKey} from './monitorkey.js';
+import * as Store from './screenstore.js';
+import {Screens, buildDefaultsGroup, buildOldScreensGroup} from './prefs-screens.js';
 
 const CFG = GLib.get_user_config_dir();
-const APP_STATES = GLib.build_filenamev([CFG, 'dock-app-states.json']);
-const MONITOR_APP_STATES = GLib.build_filenamev([CFG, 'dock-monitor-app-states.json']);
-const WS_DIR = GLib.build_filenamev([CFG, 'dock-workspace-states']);
 const WS_CHOICES = ['Default', 'Show dock', 'Hide dock'];
 const APP_CHOICES = ['Inherit', 'Show dock', 'Hide dock', 'Bypass'];
 const CHOICES = WS_CHOICES;
 const DOCK_SCHEMAS = ['org.gnome.shell.extensions.dash-to-dock', 'org.gnome.shell.extensions.ubuntu-dock'];
 
-function sanitizeWsName(name) {
-    return (name || '').replace(/[\/\0]/g, '-').trim();
-}
-
-function getConnectedMonitors() {
-    try {
-        const bus = Gio.bus_get_sync(Gio.BusType.SESSION, null);
-        const res = bus.call_sync(
-            'org.gnome.Mutter.DisplayConfig',
-            '/org/gnome/Mutter/DisplayConfig',
-            'org.gnome.Mutter.DisplayConfig',
-            'GetCurrentState',
-            null,
-            null,
-            Gio.DBusCallFlags.NONE,
-            -1,
-            null
-        );
-        const [_serial, monitors, logicalMonitors] = res.recursiveUnpack();
-        const results = [];
-        const names = new Map();
-
-        for (const m of monitors) {
-            const [specs, _modes, props] = m;
-            const connector = specs[0];
-            const name = props['display-name'] ? props['display-name'].unpack() : connector;
-            names.set(connector, name);
-        }
-
-        for (const lm of logicalMonitors) {
-            const [_x, _y, _scale, _transform, isPrimary, specs] = lm;
-            const hwConnector = specs?.[0]?.[0];
-            if (hwConnector) {
-                // Rules are stored under the same stable key the extension uses
-                // (exp 07, B7), e.g. USC-UScreen rather than DVI-I-1.
-                const connector = stableMonitorKey(specs[0], logicalMonitors);
-                const displayName = names.get(hwConnector) || hwConnector;
-                results.push({
-                    connector,
-                    displayName,
-                    isPrimary: Boolean(isPrimary),
-                    label: isPrimary ? `${displayName} (${hwConnector}) — Primary` : `${displayName} (${hwConnector})`,
-                });
-            }
-        }
-        if (results.length > 0) return results;
-    } catch (_e) {}
-
-    return [{
-        connector: 'default',
-        displayName: 'Default Display',
-        isPrimary: true,
-        label: 'Default Display',
-    }];
-}
-
-function readApps() {
-    try {
-        const [ok, bytes] = Gio.File.new_for_path(APP_STATES).load_contents(null);
-        return ok ? JSON.parse(new TextDecoder().decode(bytes)) : {};
-    } catch (_e) {
-        return {};
-    }
-}
-
-function writeApps(states) {
-    GLib.mkdir_with_parents(CFG, 0o755);
-    GLib.file_set_contents(APP_STATES, JSON.stringify(states, null, 2));
-}
-
-function readMonitorApps(connector) {
-    if (!connector) return readApps();
-    try {
-        const [ok, bytes] = Gio.File.new_for_path(MONITOR_APP_STATES).load_contents(null);
-        if (!ok) return readApps();
-        const doc = JSON.parse(new TextDecoder().decode(bytes));
-        return doc.monitors?.[connector] || {};
-    } catch (_e) {
-        return readApps();
-    }
-}
-
-function writeMonitorApps(connector, states) {
-    if (!connector) {
-        writeApps(states);
-        return;
-    }
-    GLib.mkdir_with_parents(CFG, 0o755);
-    let doc = { version: 1, monitors: {} };
-    try {
-        const [ok, bytes] = Gio.File.new_for_path(MONITOR_APP_STATES).load_contents(null);
-        if (ok) doc = JSON.parse(new TextDecoder().decode(bytes));
-    } catch (_e) {}
-    if (!doc.monitors) doc.monitors = {};
-    doc.monitors[connector] = states;
-    GLib.file_set_contents(MONITOR_APP_STATES, JSON.stringify(doc, null, 2));
-}
-
-function readWs(name) {
-    try {
-        const safe = sanitizeWsName(name);
-        const [ok, bytes] = Gio.File.new_for_path(GLib.build_filenamev([WS_DIR, `${safe}.state`])).load_contents(null);
-        return ok ? new TextDecoder().decode(bytes).trim() : null;
-    } catch (_e) {
-        return null;
-    }
-}
-
-function writeWs(name, value) {
-    GLib.mkdir_with_parents(WS_DIR, 0o755);
-    const safe = sanitizeWsName(name);
-    const path = GLib.build_filenamev([WS_DIR, `${safe}.state`]);
-    if (value === null) {
-        try {
-            Gio.File.new_for_path(path).delete(null);
-        } catch (_e) {}
-    } else {
-        GLib.file_set_contents(path, value);
-    }
-}
-
-function readMonitorWs(connector, name) {
-    if (!connector) return readWs(name);
-    try {
-        const safe = sanitizeWsName(name);
-        const perMonPath = GLib.build_filenamev([WS_DIR, connector, `${safe}.state`]);
-        if (GLib.file_test(perMonPath, GLib.FileTest.EXISTS)) {
-            const [ok, bytes] = Gio.File.new_for_path(perMonPath).load_contents(null);
-            return ok ? new TextDecoder().decode(bytes).trim() : null;
-        }
-        return readWs(name);
-    } catch (_e) {
-        return readWs(name);
-    }
-}
-
-function writeMonitorWs(connector, name, value) {
-    if (!connector) {
-        writeWs(name, value);
-        return;
-    }
-    const safe = sanitizeWsName(name);
-    const dir = GLib.build_filenamev([WS_DIR, connector]);
-    GLib.mkdir_with_parents(dir, 0o755);
-    const path = GLib.build_filenamev([dir, `${safe}.state`]);
-    if (value === null) {
-        try {
-            Gio.File.new_for_path(path).delete(null);
-        } catch (_e) {}
-    } else {
-        GLib.file_set_contents(path, value);
-    }
-}
-
-function renameWs(oldName, newName) {
-    if (oldName === newName) return;
-    const oldSafe = sanitizeWsName(oldName);
-    const newSafe = sanitizeWsName(newName);
-    const oldPath = GLib.build_filenamev([WS_DIR, `${oldSafe}.state`]);
-    const newPath = GLib.build_filenamev([WS_DIR, `${newSafe}.state`]);
-    if (GLib.file_test(oldPath, GLib.FileTest.EXISTS)) {
-        try {
-            const oldFile = Gio.File.new_for_path(oldPath);
-            const newFile = Gio.File.new_for_path(newPath);
-            oldFile.move(newFile, Gio.FileCopyFlags.OVERWRITE, null, null);
-        } catch (_e) {}
-    }
-}
+const readApps = () => Store.readApps(CFG);
+const writeApps = states => Store.writeText(Store.paths(CFG).apps, JSON.stringify(states, null, 2));
+const readWs = name => Store.readWs(CFG, name);
+const writeWs = (name, value) => Store.writeWs(CFG, name, value);
 
 function getDockSettings() {
     const src = Gio.SettingsSchemaSource.get_default();
@@ -383,7 +217,7 @@ function openRenameWorkspaceDialog(parentWindow, wm, oldName, index, onRenamed) 
         }
         wmNames[index] = newName;
         wm.set_strv('workspace-names', wmNames);
-        renameWs(oldName, newName);
+        Store.renameWorkspace(CFG, oldName, newName);
         if (onRenamed) onRenamed(oldName, newName);
         dialog.close();
     };
@@ -576,6 +410,44 @@ export default class Prefs extends ExtensionPreferences {
 
         const settings = this.getSettings('org.gnome.shell.extensions.adaptive-dock');
         const dockSettings = getDockSettings();
+        const screens = new Screens();
+        const isolated = () => settings.get_boolean('per-monitor-isolation');
+        // Tells GNOME Shell to re-read rule files it does not watch.
+        const rulesChanged = () => settings.set_int('rules-revision', settings.get_int('rules-revision') + 1);
+
+        // "Display Scope" selector on the Apps and Workspaces pages.
+        const createScreenSelector = (description, onSelect) => {
+            const group = new Adw.PreferencesGroup({title: 'Display Scope', description});
+            const model = new Gtk.StringList();
+            const combo = new Adw.ComboRow({title: 'Configuring Display', model, use_subtitle: true});
+            group.add(combo);
+            let key = null;
+            let filling = false;
+            const selector = {
+                group,
+                combo,
+                get screen() {
+                    return screens.list.find(m => m.key === key) ?? screens.list[0] ?? null;
+                },
+                fill() {
+                    filling = true;
+                    model.splice(0, model.get_n_items(), screens.list.map(m => m.label));
+                    const i = screens.list.findIndex(m => m.key === key);
+                    key = screens.list[Math.max(0, i)]?.key ?? null;
+                    combo.selected = Math.max(0, i);
+                    group.visible = isolated() && screens.list.length > 1;
+                    filling = false;
+                },
+            };
+            combo.connect('notify::selected', () => {
+                const screen = screens.list[combo.selected];
+                if (filling || !screen) return;
+                key = screen.key;
+                onSelect();
+            });
+            selector.fill();
+            return selector;
+        };
 
         // ---- General page ----
         const genPage = new Adw.PreferencesPage({title: 'General', icon_name: 'preferences-system-symbolic'});
@@ -930,6 +802,7 @@ export default class Prefs extends ExtensionPreferences {
         multiMonGroup.add(isolationRow);
 
         genPage.add(multiMonGroup);
+        genPage.add(buildOldScreensGroup(window, settings, screens));
 
         window.add(genPage);
 
@@ -939,46 +812,18 @@ export default class Prefs extends ExtensionPreferences {
             .filter(a => a.should_show())
             .sort((a, b) => a.get_display_name().localeCompare(b.get_display_name()));
 
-        const connectedMonitors = getConnectedMonitors();
-        let selectedAppConnector = connectedMonitors.find(m => m.isPrimary)?.connector || connectedMonitors[0]?.connector || null;
-
-        const getActiveAppConnector = () => {
-            return settings.get_boolean('per-monitor-isolation') ? selectedAppConnector : null;
-        };
-
-        const appMonitorGroup = new Adw.PreferencesGroup({
-            title: 'Display Scope',
-            description: 'Select the display for which application dock rules apply.',
-        });
-        const appMonitorModel = Gtk.StringList.new(connectedMonitors.map(m => m.label));
-        const appMonitorCombo = new Adw.ComboRow({
-            title: 'Configuring Display',
-            model: appMonitorModel,
-        });
-        const primaryAppMonIdx = connectedMonitors.findIndex(m => m.isPrimary);
-        appMonitorCombo.selected = primaryAppMonIdx >= 0 ? primaryAppMonIdx : 0;
-        appMonitorGroup.add(appMonitorCombo);
-        appsPage.add(appMonitorGroup);
-
         const appRowDropdownUpdaters = [];
-
-        const updateAppMonitorGroupVisibility = () => {
-            const isolated = settings.get_boolean('per-monitor-isolation');
-            appMonitorGroup.visible = isolated && (connectedMonitors.length > 1);
-        };
-        settings.connect('changed::per-monitor-isolation', () => {
-            updateAppMonitorGroupVisibility();
+        const refreshAppRows = () => {
             for (const updater of appRowDropdownUpdaters) updater();
-        });
-        updateAppMonitorGroupVisibility();
-
-        appMonitorCombo.connect('notify::selected', () => {
-            const mon = connectedMonitors[appMonitorCombo.selected];
-            if (mon) {
-                selectedAppConnector = mon.connector;
-                for (const updater of appRowDropdownUpdaters) updater();
-            }
-        });
+        };
+        const appScreens = createScreenSelector('Select the display for which application dock rules apply.', refreshAppRows);
+        appsPage.add(appScreens.group);
+        const onAppScreensChanged = () => {
+            appScreens.fill();
+            refreshAppRows();
+        };
+        screens.onChange(onAppScreensChanged);
+        const appIsolationId = settings.connect('changed::per-monitor-isolation', onAppScreensChanged);
 
         // Session Memory group
         const sessionGroup = new Adw.PreferencesGroup({
@@ -1200,27 +1045,37 @@ export default class Prefs extends ExtensionPreferences {
             });
             dockDropDown.set_size_request(130, -1);
 
+            // Set while the drop-down is being filled, so showing a rule never
+            // writes one.
+            let filling = false;
             const refreshAppDropDown = () => {
-                const conn = getActiveAppConnector();
-                const cur = conn ? readMonitorApps(conn) : readApps();
+                const screen = appScreens.screen;
+                let cur = {};
+                if (!isolated()) cur = readApps();
+                else if (screen) cur = Store.readMonitorApps(CFG, screen.key, screen.isPrimary);
+                filling = true;
+                dockDropDown.sensitive = !isolated() || screen !== null;
                 dockDropDown.selected = (cur[id] === 'show' || cur[id] === 'true') ? 1
                     : (cur[id] === 'hide' || cur[id] === 'false') ? 2
                     : cur[id] === 'bypass' ? 3
                     : 0;
+                filling = false;
             };
             appRowDropdownUpdaters.push(refreshAppDropDown);
             refreshAppDropDown();
 
             dockDropDown.connect('notify::selected', () => {
-                const conn = getActiveAppConnector();
-                const cur = conn ? readMonitorApps(conn) : readApps();
-                if (dockDropDown.selected === 1) cur[id] = 'show';
-                else if (dockDropDown.selected === 2) cur[id] = 'hide';
-                else if (dockDropDown.selected === 3) cur[id] = 'bypass';
-                else delete cur[id];
-
-                if (conn) writeMonitorApps(conn, cur);
-                else writeApps(cur);
+                if (filling) return;
+                const state = [null, 'show', 'hide', 'bypass'][dockDropDown.selected] ?? null;
+                if (!isolated()) {
+                    const cur = readApps();
+                    if (state === null) delete cur[id];
+                    else cur[id] = state;
+                    writeApps(cur);
+                    return;
+                }
+                const screen = appScreens.screen;
+                if (screen) Store.setMonitorApp(CFG, screen.key, id, state, screen.isPrimary);
             });
             row.add_suffix(dockDropDown);
 
@@ -1231,43 +1086,18 @@ export default class Prefs extends ExtensionPreferences {
         // ---- Workspaces page ----
         const wsPage = new Adw.PreferencesPage({title: 'Workspaces', icon_name: 'preferences-desktop-apps-symbolic'});
 
-        let selectedWsConnector = connectedMonitors.find(m => m.isPrimary)?.connector || connectedMonitors[0]?.connector || null;
+        const wsScreens = createScreenSelector('Select the display for which workspace dock baselines apply.',
+            () => syncWorkspaces());
+        wsPage.add(wsScreens.group);
 
-        const getActiveWsConnector = () => {
-            return settings.get_boolean('per-monitor-isolation') ? selectedWsConnector : null;
-        };
-
-        const wsMonitorGroup = new Adw.PreferencesGroup({
-            title: 'Display Scope',
-            description: 'Select the display for which workspace dock baselines apply.',
-        });
-        const wsMonitorModel = Gtk.StringList.new(connectedMonitors.map(m => m.label));
-        const wsMonitorCombo = new Adw.ComboRow({
-            title: 'Configuring Display',
-            model: wsMonitorModel,
-        });
-        const primaryWsMonIdx = connectedMonitors.findIndex(m => m.isPrimary);
-        wsMonitorCombo.selected = primaryWsMonIdx >= 0 ? primaryWsMonIdx : 0;
-        wsMonitorGroup.add(wsMonitorCombo);
-        wsPage.add(wsMonitorGroup);
-
-        const updateWsMonitorGroupVisibility = () => {
-            const isolated = settings.get_boolean('per-monitor-isolation');
-            wsMonitorGroup.visible = isolated && (connectedMonitors.length > 1);
-        };
-        settings.connect('changed::per-monitor-isolation', () => {
-            updateWsMonitorGroupVisibility();
-            syncWorkspaces();
-        });
-        updateWsMonitorGroupVisibility();
-
-        wsMonitorCombo.connect('notify::selected', () => {
-            const mon = connectedMonitors[wsMonitorCombo.selected];
-            if (mon) {
-                selectedWsConnector = mon.connector;
-                syncWorkspaces();
-            }
-        });
+        // When only the main screen switches workspaces, another screen has one
+        // rule for all of them (the extension calls it "All workspaces").
+        let mutterSettings = null;
+        try {
+            mutterSettings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+        } catch (_e) {}
+        const hasOneRule = screen => isolated() && screen !== null && !screen.isPrimary &&
+            (mutterSettings?.get_boolean('workspaces-only-on-primary') ?? false);
 
         const wsConfigGroup = new Adw.PreferencesGroup({
             title: 'Workspaces',
@@ -1307,6 +1137,9 @@ export default class Prefs extends ExtensionPreferences {
         });
         settings.bind('integrate-space-bar', spaceBarRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         wsConfigGroup.add(spaceBarRow);
+
+        const defaults = buildDefaultsGroup(settings, screens);
+        wsPage.add(defaults.group);
 
         const wsGroup = new Adw.PreferencesGroup({
             title: 'Workspace Rules',
@@ -1364,7 +1197,20 @@ export default class Prefs extends ExtensionPreferences {
             // Only enable remove button if there are more than 4 workspaces
             removeLastWsBtn.sensitive = (effectiveList.length > 4);
 
-            const activeWsConn = getActiveWsConnector();
+            const screen = wsScreens.screen;
+            const oneRule = hasOneRule(screen);
+            headerBox.visible = !oneRule;
+            wsGroup.description = oneRule
+                ? 'Only the main screen switches workspaces, so this screen has one rule for all of them.'
+                : 'Custom overrides for specific workspaces. Click the edit icon to rename.';
+
+            if (oneRule) {
+                const row = new Adw.ActionRow({title: Store.ALL_WORKSPACES});
+                row.add_suffix(createRuleDropDown(Store.ALL_WORKSPACES));
+                wsGroup.add(row);
+                wsRows.push(row);
+                return;
+            }
 
             // Rebuild rows in clean sequential order
             for (let i = 0; i < effectiveList.length; i++) {
@@ -1390,43 +1236,43 @@ export default class Prefs extends ExtensionPreferences {
                 });
                 editBtn.connect('clicked', () => {
                     openRenameWorkspaceDialog(window, wm, name, i, () => {
+                        rulesChanged();
                         syncWorkspaces();
                     });
                 });
                 row.add_suffix(editBtn);
-
-                // Dock behavior dropdown
-                const dockDropDown = new Gtk.DropDown({
-                    model: Gtk.StringList.new(WS_CHOICES),
-                    valign: Gtk.Align.CENTER,
-                });
-                dockDropDown.set_size_request(130, -1);
-                const cur = activeWsConn ? readMonitorWs(activeWsConn, name) : readWs(name);
-                dockDropDown.selected = (cur === 'true' || cur === 'show') ? 1
-                    : (cur === 'false' || cur === 'hide') ? 2
-                    : 0;
-                dockDropDown.connect('notify::selected', () => {
-                    const connNow = getActiveWsConnector();
-                    if (dockDropDown.selected === 1) {
-                        if (connNow) writeMonitorWs(connNow, name, 'show');
-                        else writeWs(name, 'show');
-                    } else if (dockDropDown.selected === 2) {
-                        if (connNow) writeMonitorWs(connNow, name, 'hide');
-                        else writeWs(name, 'hide');
-                    } else {
-                        if (connNow) writeMonitorWs(connNow, name, null);
-                        else writeWs(name, null);
-                    }
-                });
-                row.add_suffix(dockDropDown);
+                row.add_suffix(createRuleDropDown(name));
 
                 wsGroup.add(row);
                 wsRows.push(row);
             }
         };
 
+        // Rule drop-down for one workspace on the selected screen.
+        const createRuleDropDown = name => {
+            const drop = new Gtk.DropDown({
+                model: Gtk.StringList.new(WS_CHOICES),
+                valign: Gtk.Align.CENTER,
+            });
+            drop.set_size_request(130, -1);
+            const screen = wsScreens.screen;
+            let cur = null;
+            if (!isolated()) cur = readWs(name);
+            else if (screen) cur = Store.readMonitorWs(CFG, screen.key, name, screen.isPrimary);
+            drop.sensitive = !isolated() || screen !== null;
+            drop.selected = cur === 'show' ? 1 : cur === 'hide' ? 2 : 0;
+            drop.connect('notify::selected', () => {
+                const value = [null, 'show', 'hide'][drop.selected] ?? null;
+                if (!isolated()) writeWs(name, value);
+                else if (screen) Store.writeMonitorWs(CFG, screen.key, name, value, screen.isPrimary);
+                rulesChanged();
+            });
+            return drop;
+        };
+
         addWsBtn.connect('clicked', () => {
             openAddWorkspaceDialog(window, wm, settings, currentWsList.length, () => {
+                rulesChanged();
                 syncWorkspaces();
             });
         });
@@ -1436,10 +1282,13 @@ export default class Prefs extends ExtensionPreferences {
             const lastIdx = currentWsList.length - 1;
             const lastName = currentWsList[lastIdx];
 
-            // 1. Remove state file if present
-            const connNow = getActiveWsConnector();
-            if (connNow) writeMonitorWs(connNow, lastName, null);
+            // 1. Remove state file if present. The old single-screen file goes
+            // first, so no "no rule" marker is left behind.
             writeWs(lastName, null);
+            const screen = wsScreens.screen;
+            if (isolated() && screen)
+                Store.writeMonitorWs(CFG, screen.key, lastName, null, screen.isPrimary);
+            rulesChanged();
 
             // 2. Pop from workspace-names
             const curWmNames = wm.get_strv('workspace-names') || [];
@@ -1468,11 +1317,25 @@ export default class Prefs extends ExtensionPreferences {
         const wsListChangedId = settings.connect('changed::workspace-list', () => syncWorkspaces());
         const wmNamesChangedId = wm.connect('changed::workspace-names', () => syncWorkspaces());
 
+        const onWsScreensChanged = () => {
+            wsScreens.fill();
+            syncWorkspaces();
+        };
+        screens.onChange(onWsScreensChanged);
+        const wsIsolationId = settings.connect('changed::per-monitor-isolation', onWsScreensChanged);
+        const onlyPrimaryId = mutterSettings?.connect('changed::workspaces-only-on-primary', () => syncWorkspaces());
+
         window.connect('close-request', () => {
             try {
-                settings.disconnect(wsListChangedId);
+                screens.destroy();
+                defaults.destroy();
+                for (const id of [wsListChangedId, appIsolationId, wsIsolationId]) settings.disconnect(id);
                 wm.disconnect(wmNamesChangedId);
-            } catch (_e) {}
+                if (onlyPrimaryId) mutterSettings.disconnect(onlyPrimaryId);
+            } catch (e) {
+                console.warn(`Adaptive Dock: ${e.message}`);
+            }
+            return false;
         });
 
         window.add(wsPage);
