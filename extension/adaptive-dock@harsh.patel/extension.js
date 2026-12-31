@@ -1659,7 +1659,10 @@ export default class AdaptiveDock extends Extension {
         const focused = this.getFocusedMonitor();
         const focusIdx = (win && typeof win.get_monitor === 'function') ? win.get_monitor() : -1;
         const plan = [];
-        const keyParts = [`${wsIndex}`, `${this._workspacesOnlyOnPrimary() ? 'p' : 'a'}`];
+        // The focused screen counts too: without the per-screen bridge it alone
+        // decides the one dock setting, and focus can move between two windows
+        // that are already on top of their screens.
+        const keyParts = [`${wsIndex}`, `${this._workspacesOnlyOnPrimary() ? 'p' : 'a'}`, `f${focused.index}`];
         for (let i = 0; i < nMonitors; i++) {
             const key = this._monitorKeyForIndex(i);
             const mwin = (win && focusIdx === i) ? win : this._topWindowOnMonitor(i);

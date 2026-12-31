@@ -749,6 +749,41 @@ export default class AdTest extends Extension {
         await sleep(1500);
         this._check('T9 five quick drop/reconnect cycles: still two docks and bridge OK', (await this.docks()).length === 2 && ad._dockBridge.available);
 
+        // Without the per-screen bridge one setting drives every dock, decided by
+        // the focused screen: moving focus to another screen must update it.
+        const bridge = ad._dockBridge;
+        bridge.clearAll();
+        ad._dockBridge = {available: false, set: () => false, state: () => undefined,
+            clearAll() {}, prune() {}, load() {}, destroy() {}};
+        this.setOnlyPrimary(false);
+        await sleep(600);
+        ad._perMonitorSessionAppStates?.clear();
+        ad._perMonitorSessionWorkspaceStates?.clear();
+        this.writeAppRules({[k0]: {'test.Movie': 'hide'}, [k1]: {'test.Chrome': 'show'}});
+        const active = global.workspace_manager.get_active_workspace_index();
+        for (const [w, m] of [[movie, 0], [chrome, 1]]) {
+            w.change_workspace_by_index(active, false);
+            w.move_to_monitor(m);
+        }
+        await sleep(600);
+        // Make both the top window of their screen first, so that from here on
+        // only the focus moves.
+        this.focus(chrome);
+        await sleep(600);
+        this.focus(movie);
+        await sleep(600);
+        ad._apply(true);
+        const one = () => dtdSettings.get_boolean('intellihide');
+        this._check('T13 one setting: focus on the screen with a hide rule hides', one() === false);
+        this.focus(chrome);
+        await sleep(600);
+        this._check('T13 one setting: moving focus to the other screen shows', one() === true);
+        this.focus(movie);
+        await sleep(600);
+        this._check('T13 one setting: and moving it back hides again', one() === false);
+        ad._dockBridge = bridge;
+        ad._apply(true);
+
         // Disable gives docks back to Dash to Dock
         const ext = Main.extensionManager.lookup('adaptive-dock@harsh.patel');
         await Main.extensionManager.disableExtension(ext.uuid);
