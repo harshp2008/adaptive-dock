@@ -4,12 +4,14 @@
 # dconf, config, data and runtime folders. It is removed on exit (set KEEP=1 to
 # keep it). Nothing is installed into your session and your settings are not
 # written. Dash to Dock is copied (read only) from your extensions folder; set
-# DTD_DIR to use another copy.
+# DTD_DIR to use another copy. AD_SRC picks another copy of the extension, for
+# example an older commit to compare against.
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 UUID="adaptive-dock@harsh.patel"
 DTD_UUID="dash-to-dock@micxgx.gmail.com"
 DTD_DIR="${DTD_DIR:-$HOME/.local/share/gnome-shell/extensions/$DTD_UUID}"
+AD_SRC="${AD_SRC:-$REPO/extension/$UUID}"
 REAL_HOME="$HOME"
 SB=""
 
@@ -67,7 +69,7 @@ sandbox_new() {
     chmod 700 "$SB/runtime"
     local ext="$SB/data/gnome-shell/extensions"
     cp -a "$DTD_DIR" "$ext/$DTD_UUID"
-    cp -a "$REPO/extension/$UUID" "$ext/"
+    cp -a "$AD_SRC" "$ext/$UUID"
     glib-compile-schemas "$ext/$UUID/schemas" || exit 2
 }
 

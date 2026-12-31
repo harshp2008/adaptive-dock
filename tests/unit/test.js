@@ -345,6 +345,23 @@ test('redo: a screen plugged back in is left alone and reported', () => {
     eq([Object.keys(s.apps).sort(), Object.keys(s.ws).sort()], [['USC-UScreen', 'eDP-1'], ['USC-UScreen', 'eDP-1']]);
 });
 
+test('remove: leaves a marker that restore clears', () => {
+    const c = filled();
+    const {h} = history(c);
+    h.remove(['USC-UScreen']);
+    eq(Records.loadSeen(c).screens['USC-UScreen'], {removedAt: T0});
+    h.undo();
+    eq(Records.loadSeen(c).screens['USC-UScreen']?.removedAt, undefined);
+});
+test('seen: rules saved again for a removed screen start to age', () => {
+    const c = filled();
+    Records.removeRecords(c, ['USC-UScreen'], DEFAULTS, T0);
+    Store.setMonitorApp(c, 'USC-UScreen', 'z', 'show', false);
+    Records.markSeen(c, HERE, DEFAULTS, T0 + DAY);
+    const r = Records.staleRecords(c, DEFAULTS, HERE, T0 + 41 * DAY).find(x => x.key === 'USC-UScreen');
+    eq([r.ageDays, r.old], [40, true]);
+});
+
 let failed = 0;
 for (const t of tests) {
     try {

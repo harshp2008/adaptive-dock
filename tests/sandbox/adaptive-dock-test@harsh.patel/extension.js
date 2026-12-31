@@ -1,6 +1,7 @@
-// Sandbox-only test driver for Adaptive Dock (experiment 07).
-// Runs inside a headless gnome-shell with two virtual monitors, drives real
-// Wayland test windows, and writes results to $XDG_STATE_HOME/adtest/results.json.
+// Sandbox-only test driver for Adaptive Dock (experiments 07 and 09).
+// Runs inside a headless gnome-shell, drives real Wayland test windows, and
+// writes results to $XDG_STATE_HOME/adtest/results.json. ADTEST_SCENARIO picks
+// the run: two (default), legacy or zero; see tests/sandbox/run.sh.
 // Never install this into a real session.
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import GLib from 'gi://GLib';
@@ -27,7 +28,12 @@ export default class AdTest extends Extension {
         GLib.mkdir_with_parents(STATE, 0o755);
         this._results = [];
         this._log = [];
-        this._run().catch(e => this._note(`FATAL ${e.message}\n${e.stack}`)).finally(() => this._write(true));
+        const scenario = GLib.getenv('ADTEST_SCENARIO') ?? 'two';
+        const run = {two: () => this._run(), legacy: () => this._runLegacy(), zero: () => this._runZero()}[scenario];
+        run().catch(e => {
+            this._check(`no exception in scenario ${scenario}`, false, e.message);
+            this._note(`FATAL ${e.message}\n${e.stack}`);
+        }).finally(() => this._write(true));
     }
 
     disable() {}
@@ -171,6 +177,178 @@ export default class AdTest extends Extension {
         await sleep(1500);
     }
 
+    dtdSettings() {
+        const src = Gio.SettingsSchemaSource.new_from_directory(
+            Main.extensionManager.lookup('dash-to-dock@micxgx.gmail.com').dir.get_child('schemas').get_path(),
+            Gio.SettingsSchemaSource.get_default(), false);
+        return new Gio.Settings({settings_schema: src.lookup('org.gnome.shell.extensions.dash-to-dock', true)});
+    }
+
+    exists(...parts) {
+        return GLib.file_test(GLib.build_filenamev([CFG, ...parts]), GLib.FileTest.EXISTS);
+    }
+
+    read(...parts) {
+        try {
+            const [, bytes] = GLib.file_get_contents(GLib.build_filenamev([CFG, ...parts]));
+            return new TextDecoder().decode(bytes);
+        } catch (_e) {
+            return null;
+        }
+    }
+
+    hasHooks(docks) {
+        return docks.some(d => Object.prototype.hasOwnProperty.call(d, '_updateVisibilityMode'));
+    }
+
+    // Per-monitor isolation switched off: the old single-setting path.
+    async _runLegacy() {
+        await sleep(5000);
+        const ad = this.ad;
+        if (!ad) throw new Error('Adaptive Dock not running');
+        const dtd = this.dtdSettings();
+        const state = async () => ({global: dtd.get_boolean('intellihide'), docks: await this.snapshot()});
+        const all = async (name, show) => {
+            const s = await state();
+            this._check(name, s.global === show && s.docks.length === 2 && s.docks.every(v => v === show), JSON.stringify(s));
+        };
+        const rules = async doc => {
+            GLib.file_set_contents(GLib.build_filenamev([CFG, 'dock-app-states.json']), JSON.stringify(doc));
+            ad._loadAppStates();
+        };
+        const settle = () => sleep(700);
+
+        this.setOnlyPrimary(false);
+        this._check('L0 isolation is off', ad._isIsolationEnabled() === false);
+        this._check('L0 two docks and no dock is hooked', (await this.docks()).length === 2 && !this.hasHooks(await this.docks()));
+        this._check('L0 no per-screen rule file is created', !this.exists('dock-monitor-app-states.json'));
+
+        await rules({'test.Movie': 'hide', 'test.Chrome': 'show'});
+        const movie = await this.openOn('test.Movie', 0, 0);
+        const chrome = await this.openOn('test.Chrome', 1, 0);
+        this.focus(movie);
+        await settle();
+        await all('L1 hide rule on the laptop hides both docks', false);
+        this.focus(chrome);
+        await settle();
+        await all('L2 show rule on the tablet shows both docks', true);
+        movie.move_to_monitor(1);
+        await sleep(400);
+        this.focus(movie);
+        await settle();
+        await all('L3 hide rule on the tablet hides both docks', false);
+        movie.move_to_monitor(0);
+
+        this.focus(chrome);
+        await settle();
+        ad._toggleApp();
+        await settle();
+        await all('L4 app shortcut hides both docks', false);
+        ad._toggleApp();
+        await settle();
+        await all('L4 second press shows both docks', true);
+
+        const other = await this.openOn('test.Other', 0, 0);
+        this.legacyWsRule('Workspace 1', 'hide');
+        this.focus(other);
+        await this.apply();
+        await all('L5 old workspace rule hides both docks', false);
+        GLib.unlink(GLib.build_filenamev([CFG, 'dock-workspace-states', 'Workspace 1.state']));
+        await this.apply();
+        await all('L5 without the rule both docks show again', true);
+
+        ad._kb.set_string('default-workspace-state', 'hide');
+        await settle();
+        await all('L6 default hide applies to both docks', false);
+        ad._kb.set_string('default-workspace-state', 'show');
+        await settle();
+        await all('L6 default show applies to both docks', true);
+
+        ad._kb.set_boolean('persist-workspace-shortcut-state', true);
+        ad._toggleWorkspace();
+        await settle();
+        await all('L7 workspace shortcut hides both docks', false);
+        this._check('L7 the rule is saved in the old single-screen file',
+            this.read('dock-workspace-states', 'Workspace 1.state') === 'hide' && !this.exists('dock-workspace-states', 'Meta'),
+            `${this.read('dock-workspace-states', 'Workspace 1.state')}`);
+        ad._toggleWorkspace();
+        ad._kb.set_boolean('persist-workspace-shortcut-state', false);
+        await settle();
+
+        // Turning isolation on and off again.
+        ad._sessionAppStates.clear();
+        ad._sessionWorkspaceStates.clear();
+        GLib.unlink(GLib.build_filenamev([CFG, 'dock-workspace-states', 'Workspace 1.state']));
+        ad._kb.set_boolean('per-monitor-isolation', true);
+        await sleep(1200);
+        const k0 = ad._monitorKeyForIndex(0);
+        this.writeAppRules({[k0]: {'test.Movie': 'hide'}});
+        this.focus(movie);
+        await settle();
+        let s = await this.snapshot();
+        this._check('L8 isolation on: only the laptop dock hides', s[0] === false && s[1] === true, JSON.stringify(s));
+        ad._kb.set_boolean('per-monitor-isolation', false);
+        await sleep(1200);
+        this._check('L9 isolation off again removes every hook', !this.hasHooks(await this.docks()));
+        this.focus(movie);
+        await this.apply();
+        await all('L9 and both docks follow the single setting', false);
+        this.focus(chrome);
+        await settle();
+        await all('L9 both docks show again', true);
+        this._note('END');
+    }
+
+    // No monitor at all. run.sh seeds old rule files before the shell starts.
+    async _runZero() {
+        await sleep(8000);
+        const ad = this.ad;
+        this._check('Z0 the shell runs with no monitor', Main.layoutManager.monitors.length === 0, `${Main.layoutManager.monitors.length}`);
+        this._check('Z1 Adaptive Dock is enabled', !!ad && !!ad._kb);
+        if (!ad) return;
+        const dtd = this.dtdSettings();
+        const before = dtd.get_boolean('intellihide');
+        const untouched = () => this.read('dock-app-states.json') === '{"test.Legacy":"hide"}' &&
+            this.read('dock-workspace-states', 'Workspace 1.state') === 'hide';
+        const noInvented = () => ['eDP-1', 'primary', 'monitor-0'].filter(k => this.exists('dock-workspace-states', k));
+
+        this._check('Z2 no screen name is made up', ad._monitorsResolved === false, `primary=${ad._primaryConnector}`);
+        this._check('Z2 no per-screen rule file is created', !this.exists('dock-monitor-app-states.json'));
+        this._check('Z2 no per-screen rule folder is created', noInvented().length === 0, noInvented().join(','));
+        this._check('Z3 old rule files are unchanged', untouched());
+
+        for (const isolated of [true, false]) {
+            ad._kb.set_boolean('per-monitor-isolation', isolated);
+            await sleep(300);
+            const name = isolated ? 'isolation on' : 'isolation off';
+            let error = '';
+            try {
+                ad._apply(true);
+                ad._apply(false);
+                ad._toggleApp();
+                ad._toggleWorkspace();
+                ad.getFocusedMonitor();
+            } catch (e) {
+                error = e.message;
+            }
+            await sleep(500);
+            this._check(`Z4 ${name}: re-check and both shortcuts do not fail`, error === '', error);
+            this._check(`Z4 ${name}: the dock setting is not written`, dtd.get_boolean('intellihide') === before);
+            this._check(`Z4 ${name}: no toggle is remembered`,
+                ad._sessionWorkspaceStates.size === 0 && ad._perMonitorSessionWorkspaceStates.size === 0);
+        }
+        ad._kb.set_boolean('per-monitor-isolation', true);
+
+        const uuid = 'adaptive-dock@harsh.patel';
+        await Main.extensionManager.disableExtension(uuid);
+        await sleep(500);
+        await Main.extensionManager.enableExtension(uuid);
+        await sleep(2500);
+        this._check('Z5 disable and enable again works', !!this.ad?._kb && this.ad._monitorsResolved === false);
+        this._check('Z5 still nothing made up or changed', noInvented().length === 0 && untouched() && !this.exists('dock-monitor-app-states.json'));
+        this._note('END');
+    }
+
     async _run() {
         await sleep(5000);
         const ad = this.ad;
@@ -297,6 +475,22 @@ export default class AdTest extends Extension {
         global.workspace_manager.get_workspace_by_index(0).activate(global.get_current_time());
         this.wsRule(k1, 'All workspaces', null);
         await sleep(400);
+
+        // What the settings window does after editing a rule file: bump the
+        // revision, with no focus change.
+        await this.apply();
+        this.wsRule(k1, 'All workspaces', 'hide');
+        ad._kb.set_int('rules-revision', ad._kb.get_int('rules-revision') + 1);
+        await sleep(600);
+        s = await this.snapshot();
+        this._check('T11 a rule saved by the settings window applies at once', s[1] === false, JSON.stringify(s));
+        this.wsRule(k1, 'All workspaces', null);
+        ad._kb.set_int('rules-revision', ad._kb.get_int('rules-revision') + 1);
+        await sleep(600);
+        s = await this.snapshot();
+        this._check('T11 and removing it applies at once', s[1] === true, JSON.stringify(s));
+        const seen = JSON.parse(this.read('dock-monitor-seen.json') ?? '{}').screens ?? {};
+        this._check('T12 connected screens are recorded as seen', !!seen[k0]?.lastSeen && !!seen[k1]?.lastSeen, JSON.stringify(seen));
 
         // ---- Disconnect / reconnect (UScreen drop), both modes ----
         for (const onlyPrimary of [false, true]) {

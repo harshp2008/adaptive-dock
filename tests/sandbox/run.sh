@@ -4,6 +4,8 @@
 #
 # Usage: tests/sandbox/run.sh [scenario ...]
 #   two     two virtual monitors, per-screen behaviour (experiment 07)
+#   legacy  two virtual monitors with per-monitor isolation off
+#   zero    no monitor at all
 # With no argument every scenario runs, one after the other.
 #
 # KEEP=1        keep the sandbox folders
@@ -20,12 +22,19 @@ AD_DUMP="${AD_DUMP:-$BACKUP/adaptive-dock.dconf}"
 run_scenario() {
     local scenario="$1" monitors
     case "$scenario" in
-        two)  monitors="--virtual-monitor 1920x1080 --virtual-monitor 1280x800" ;;
+        two|legacy)  monitors="--virtual-monitor 1920x1080 --virtual-monitor 1280x800" ;;
+        zero) monitors="" ;;
         *) echo "unknown scenario: $scenario" >&2; return 2 ;;
     esac
 
     sandbox_new
     cp -a "$REPO/tests/sandbox/adaptive-dock-test@harsh.patel" "$SB/data/gnome-shell/extensions/"
+    if [ "$scenario" = zero ]; then
+        # Old single-screen rules that must not move to a made-up screen.
+        mkdir -p "$SB/config/dock-workspace-states"
+        printf '%s' '{"test.Legacy":"hide"}' >> "$SB/config/dock-app-states.json"
+        printf '%s' hide >> "$SB/config/dock-workspace-states/Workspace 1.state"
+    fi
 
     sandbox_run ADTEST_WIN_JS="$REPO/tests/sandbox/win.js" ADTEST_SCENARIO="$scenario" \
         DTD_DUMP="$DTD_DUMP" AD_DUMP="$AD_DUMP" MONITORS="$monitors" -- bash -c '
@@ -34,6 +43,7 @@ run_scenario() {
         [ -f "$AD_DUMP" ] && dconf load /org/gnome/shell/extensions/adaptive-dock/ < "$AD_DUMP"
         dconf write /org/gnome/shell/enabled-extensions "[\"dash-to-dock@micxgx.gmail.com\", \"adaptive-dock@harsh.patel\", \"adaptive-dock-test@harsh.patel\"]"
         dconf write /org/gnome/shell/disable-user-extensions false
+        [ "$ADTEST_SCENARIO" = legacy ] && dconf write /org/gnome/shell/extensions/adaptive-dock/per-monitor-isolation false
         dconf write /org/gnome/shell/welcome-dialog-last-shown-version "\"999\""
         dconf write /org/gnome/mutter/dynamic-workspaces false
         dconf write /org/gnome/desktop/wm/preferences/num-workspaces 4
@@ -71,7 +81,11 @@ PY
         echo "no results; last shell log lines:"
         tail -40 "$SB/shell.log"
     fi
-    echo "Adaptive Dock errors in the shell log: $(grep -cE 'JS ERROR.*[Aa]daptive|adaptive-dock@harsh\.patel.*(Error|TypeError)' "$SB/shell.log")"
+    local errors
+    errors="$(grep -A12 'JS ERROR' "$SB/shell.log" | grep -c 'extensions/adaptive-dock@harsh\.patel/')"
+    errors=$((errors + $(grep -cE 'Adaptive Dock: .*(failed|could not|error)' "$SB/shell.log")))
+    echo "Adaptive Dock errors in the shell log: $errors"
+    [ "$errors" -eq 0 ] || rc=1
     if [ -n "${AD_OUT:-}" ]; then
         mkdir -p "$AD_OUT"
         cp "$R" "$AD_OUT/$scenario-results.json" 2>/dev/null
@@ -83,7 +97,7 @@ PY
 }
 
 SCENARIOS=("$@")
-[ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(two)
+[ ${#SCENARIOS[@]} -eq 0 ] && SCENARIOS=(two legacy zero)
 
 STATE_BEFORE="$(real_state_sum)"
 DCONF_BEFORE="$(real_dconf_sum)"
