@@ -1010,38 +1010,11 @@ export default class AdaptiveDock extends Extension {
     }
 
     _resolveAppState(ids) {
-        if (!ids || ids.length === 0) return 'none';
-        for (const id of ids) {
-            if (this._appStates[id]) return this._appStates[id];
-        }
-        for (const id of ids) {
-            const lowerId = id.toLowerCase();
-            for (const key in this._appStates) {
-                const lowerKey = key.toLowerCase();
-                if (lowerId.includes(lowerKey) || lowerKey.includes(lowerId)) {
-                    return this._appStates[key];
-                }
-            }
-        }
-        return 'none';
+        return Store.resolveApp(this._appStates, ids);
     }
 
     _resolveMonitorAppState(connector, ids) {
-        if (!ids || ids.length === 0) return 'none';
-        const dict = this._monitorAppStates?.monitors?.[connector] || {};
-        for (const id of ids) {
-            if (dict[id]) return dict[id];
-        }
-        for (const id of ids) {
-            const lowerId = id.toLowerCase();
-            for (const key in dict) {
-                const lowerKey = key.toLowerCase();
-                if (lowerId.includes(lowerKey) || lowerKey.includes(lowerId)) {
-                    return dict[key];
-                }
-            }
-        }
-        return 'none';
+        return Store.resolveApp(this._monitorAppStates?.monitors?.[connector] || {}, ids);
     }
 
     _appState(appId) {

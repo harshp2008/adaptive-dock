@@ -115,6 +115,23 @@ export function readMonitorApps(configDir, key, isPrimary) {
     return isObject(doc.monitors[key]) ? {...doc.monitors[key]} : {};
 }
 
+// The rule in dict for a window with these app ids: an exact match on any of
+// them, else a case-insensitive substring match either way. 'none' without one.
+export function resolveApp(dict, ids) {
+    if (!dict || !ids || ids.length === 0) return 'none';
+    for (const id of ids) {
+        if (Object.hasOwn(dict, id) && dict[id]) return dict[id];
+    }
+    for (const id of ids) {
+        const lowerId = id.toLowerCase();
+        for (const key in dict) {
+            const lowerKey = key.toLowerCase();
+            if (lowerId.includes(lowerKey) || lowerKey.includes(lowerId)) return dict[key];
+        }
+    }
+    return 'none';
+}
+
 // state: 'show', 'hide', 'bypass' or null (no rule). Writes nothing when the
 // rule already is that.
 export function setMonitorApp(configDir, key, appId, state, isPrimary) {

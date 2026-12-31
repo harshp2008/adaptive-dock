@@ -13,7 +13,7 @@ cleanup() {
 }
 trap cleanup EXIT
 files=("$@")
-[ ${#files[@]} -gt 0 ] || files=(test usagelog suggest)
+[ ${#files[@]} -gt 0 ] || files=(test usagelog suggest suggeststore)
 rc=0
 for name in "${files[@]}"; do
     echo "== $name"
