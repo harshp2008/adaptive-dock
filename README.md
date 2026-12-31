@@ -95,4 +95,6 @@ make zip
 
 ## 📄 License
 
-This project is licensed under the [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html).
+Copyright (C) 2026 Harsh Patel.
+
+Adaptive Dock is free software under the GNU General Public License, version 3 or (at your option) any later version (`GPL-3.0-or-later`). The full text is in [LICENSE](LICENSE). It comes with no warranty.
