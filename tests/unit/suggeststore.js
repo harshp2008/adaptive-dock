@@ -33,6 +33,13 @@ test('match: exact first, then the same substring match the dock uses', () => {
     eq(Store.resolveApp(dict, []), 'none');
     eq(Store.resolveApp({}, ['constructor']), 'none');
 });
+test('rules: a value the dock ignores counts as no rule', () => {
+    const {config} = setup();
+    set(config, L, 'test.A', 'true');
+    set(config, L, 'test.B', 'bypass');
+    const ruleFor = Actions.ruleReader(config, s => s === L);
+    eq([ruleFor(L, ['test.A']), ruleFor(L, ['test.B']), ruleFor(T, ['test.B'])], ['none', 'bypass', 'none']);
+});
 test('accept: sets the rule for that app on that screen only', () => {
     const {config, act} = setup();
     set(config, L, 'test.B', 'show');

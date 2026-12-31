@@ -54,8 +54,12 @@ export function readRules(configDir, screen, isPrimary) {
     return Store.readMonitorApps(configDir, screen, isPrimary);
 }
 
+// As the dock sees it: anything but show, hide or bypass is no rule.
 export function ruleReader(configDir, isPrimary = () => false) {
-    return (screen, ids) => Store.resolveApp(readRules(configDir, screen, isPrimary(screen)), ids);
+    return (screen, ids) => {
+        const rule = Store.resolveApp(readRules(configDir, screen, isPrimary(screen)), ids);
+        return ['show', 'hide', 'bypass'].includes(rule) ? rule : 'none';
+    };
 }
 
 function exactRule(configDir, screen, app, isPrimary) {
