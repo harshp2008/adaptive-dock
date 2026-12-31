@@ -1,6 +1,7 @@
 # Experiment 10: Usage-based hide/show suggestions
 
-- **Date**: 2026-12-31, 09:52 to 10:25 IST
+- **Date**: 2026-12-31, 09:52 to 10:21 IST
+- **Pull request**: [#6](https://github.com/harshp2008/adaptive-dock/pull/6) (draft), into `feat/per-screen-settings`
 - **Branch**: `feat/usage-suggestions`, from `feat/per-screen-settings` at `3f43a59`. Code and tests at `a079159`; later commits are documentation.
 - **Revert point**: `3f43a59`
 - **Design**: [experiment 06, section 5](experiment-06-two-screen-dock-and-usage-suggestions.md)
